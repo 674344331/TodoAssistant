@@ -1,0 +1,25 @@
+﻿从源码生成 EXE
+
+1. 完整解压源码包。
+2. 双击 build.cmd，看到“Build succeeded”即完成。
+3. 打开 out 文件夹，取出 DeskTodo.exe 和 DeskTodo.exe.config。
+4. 把这两个文件放在同一个文件夹即可运行，也可以将文件夹压成ZIP发给朋友。
+
+当前开发电脑已验证可编译，无需 Visual Studio、NuGet 或现代 dotnet SDK。
+换电脑编译需准备：.NET Framework 3.5 组件，以及 .NET Framework 4.5 或更高版本自带的 C# 5 编译器。
+脚本优先用旧版参考程序集，没有参考程序集时使用本机已安装的3.5旧版程序集；不会用4.x程序集冒充。
+运行程序的Win7电脑只需系统内置3.5.1；它不需要安装编译器。
+
+命令行方式（在源码文件夹打开终端）
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1
+此 ExecutionPolicy 参数只作用于本次进程，不修改电脑的全局脚本策略。
+
+输出到指定目录
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -OutputDirectory "D:\TodoBuild"
+
+运行检查（测试机需同时具备3.5和4.x）
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\test.ps1
+检查使用独立数据，不修改自启动；结果在 test-output。
+
+缺少组件时，build.cmd 会显示缺失项并停止，不需要修改源码或降低引用检查。
+.NET 3.5 在不同Win11版本的安装方式：https://learn.microsoft.com/en-us/dotnet/framework/install/dotnet-35-windows-11

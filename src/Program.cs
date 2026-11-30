@@ -1,0 +1,78 @@
+using System;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Windows;
+using System.Windows.Threading;
+using System.Reflection;
+
+[assembly: AssemblyTitle("待办助手")]
+[assembly: AssemblyVersion("1.4.0.0")]
+// Compiled against .NET 3.5 reference assemblies; runtime selected by .exe.config.
+namespace DeskTodo
+{
+    internal static class Program
+    {
+        [STAThread]
+        public static int Main(string[] args)
+        {
+            string dataDir = Compat.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DeskTodo");
+            string smoke = null;
+            bool isolated = false;
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i] == "--data-dir" && i + 1 < args.Length) { dataDir = Path.GetFullPath(args[++i]); isolated = true; }
+                else if (args[i] == "--smoke-test" && i + 1 < args.Length) { smoke = Path.GetFullPath(args[++i]); isolated = true; }
+                else { MessageBox.Show("参数无效。支持 --data-dir 路径，以及内部验证参数 --smoke-test 文件路径。", "待办助手"); return 2; }
+            }
+            if (smoke != null && !Array.Exists(args, x => x == "--data-dir")) return 2;
+            string identity;
+            using (var sha = SHA256.Create()) identity = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(dataDir.ToUpperInvariant()))).Replace("-", "").Substring(0, 24);
+            bool first;
+            using (var mutex = new Mutex(true, "Local\\DeskTodo_" + identity, out first))
+            using (var wake = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\DeskTodo_Wake_" + identity))
+            {
+                if (!first) { wake.Set(); return 0; }
+                try
+                {
+                    Directory.CreateDirectory(dataDir);
+                    using (var store = new TodoStore(dataDir))
+                    {
+                        var settings = SettingsStore.Load(dataDir);
+                        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                        var window = new MainWindow(store, settings, isolated, smoke != null);
+                        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+                        timer.Tick += delegate { if (wake.WaitOne(0)) window.Reveal(); };
+                        timer.Start();
+                        app.DispatcherUnhandledException += delegate(object sender, DispatcherUnhandledExceptionEventArgs e)
+                        {
+                            e.Handled = true;
+                            MessageBox.Show(window, "操作未完成，请重试。\n" + e.Exception.Message, "待办助手", MessageBoxButton.OK, MessageBoxImage.Error);
+                        };
+                        if (smoke != null)
+                        {
+                            window.Loaded += delegate { window.Left = -10000; window.Top = -10000; };
+                            app.Dispatcher.BeginInvoke(new Action(delegate
+                            {
+                                try { window.RunSmokeTest(smoke); File.WriteAllText(smoke + ".result.txt", "PASS: WPF startup/rendering, add/check/history restore, rotation, compact dimensions at fonts 10/20, pin styles/rotation/draft/restore, stable pin position/debounce, automatic pages/wheel pause, logs, settings, NotifyIcon creation, hide/reveal. Isolated data; startup registry unchanged.\r\nRuntime: " + Environment.Version + "\r\nmscorlib: " + typeof(object).Assembly.GetName().Version + "\r\nOS: " + Environment.OSVersion.VersionString + "\r\nProcess bits: " + (IntPtr.Size * 8), Encoding.UTF8); app.Shutdown(0); }
+                                catch (Exception e) { File.WriteAllText(smoke + ".result.txt", e.ToString(), Encoding.UTF8); app.Shutdown(1); }
+                            }), DispatcherPriority.ApplicationIdle);
+                        }
+                        int code = app.Run(window);
+                        timer.Stop();
+                        window.Cleanup();
+                        return code;
+                    }
+                }
+                catch (Exception e)
+                {
+                    if (smoke != null) File.WriteAllText(smoke + ".result.txt", e.ToString(), Encoding.UTF8);
+                    else MessageBox.Show("无法启动待办助手。原有数据不会被清空。\n\n" + e.Message + "\n\n数据目录：" + dataDir, "待办助手", MessageBoxButton.OK, MessageBoxImage.Error);
+                    return 1;
+                }
+                finally { mutex.ReleaseMutex(); }
+            }
+        }
+    }
+}
