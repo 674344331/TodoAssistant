@@ -29,6 +29,9 @@ namespace DeskTodo
         [DataMember(Order = 5, IsRequired = true)] public string Scope;
         [DataMember(Order = 6, IsRequired = true)] public string Period;
         [DataMember(Order = 7, IsRequired = true)] public string Title;
+        // Added for manual ordering. Missing fields in legacy events remain null.
+        [DataMember(Order = 8, EmitDefaultValue = false)] public string TargetId;
+        [DataMember(Order = 9, EmitDefaultValue = false)] public bool? After;
     }
 
     // LOG files are the source of truth. An operation becomes visible only after
@@ -152,6 +155,23 @@ namespace DeskTodo
             }
         }
 
+        public void Move(string id, string targetId, bool after, DateTime now)
+        {
+            lock (gate)
+            {
+                EnsureWritable();
+                TodoItem item = Find(id), target = Find(targetId);
+                if (item.Scope != target.Scope) throw new InvalidOperationException("只能调整同一分类内的待办顺序。");
+                if (item == target) return;
+                var scoped = tasks.Where(t => t.Scope == item.Scope).ToList();
+                int oldIndex = scoped.IndexOf(item), targetIndex = scoped.IndexOf(target);
+                if ((!after && oldIndex == targetIndex - 1) || (after && oldIndex == targetIndex + 1)) return;
+                TodoEvent entry = NewEvent("排序", item.Id, item.Scope, EventPeriod(item, now), item.Title, now);
+                entry.TargetId = target.Id; entry.After = after;
+                Commit(entry);
+            }
+        }
+
         public void CreateBackup()
         {
             lock (gate)
@@ -165,11 +185,13 @@ namespace DeskTodo
                 Directory.CreateDirectory(staging);
                 string logsRoot = Path.Combine(DataDirectory, "logs");
                 if (Directory.Exists(logsRoot)) CopyTree(logsRoot, Path.Combine(staging, "logs"));
+                string assets = Path.Combine(DataDirectory, "assets");
+                if (Directory.Exists(assets)) CopyTree(assets, Path.Combine(staging, "assets"));
                 string settings = Path.Combine(DataDirectory, "settings.json");
                 if (File.Exists(settings)) File.Copy(settings, Path.Combine(staging, "settings.json"));
                 string info = "待办助手数据备份\r\n时间：" + DateTimeOffset.Now.ToString("o", CultureInfo.InvariantCulture)
                     + "\r\n最后日志序号：" + lastSequence.ToString(CultureInfo.InvariantCulture)
-                    + "\r\n恢复前请退出程序，保留原数据副本，再将本备份中的 logs 整个替换到数据目录。请勿合并不同备份的日志。\r\n";
+                    + "\r\n恢复前请退出程序，保留原数据副本，再将本备份中的 logs 整个替换到数据目录。请勿合并不同备份的日志。\r\n恢复配色与背景图片时，同时恢复 settings.json 和 assets。\r\n";
                 WriteDurableFile(Path.Combine(staging, "backup-info.txt"), Utf8.GetBytes(info));
                 Directory.Move(staging, final);
             }
@@ -349,6 +371,18 @@ namespace DeskTodo
                 case "恢复": item.Completion[entry.Period] = false; break;
                 case "修改": item.Title = entry.Title; break;
                 case "永久删除": tasks.Remove(item); byId.Remove(entry.Id); break;
+                case "排序":
+                    TodoItem target;
+                    if (!entry.After.HasValue || entry.TargetId == entry.Id || entry.TargetId == null || !byId.TryGetValue(entry.TargetId, out target) || target.Scope != item.Scope)
+                        throw new InvalidDataException("排序日志引用了无效、已删除或不同分类的目标任务。");
+                    var scoped = tasks.Where(t => t.Scope == item.Scope).ToList();
+                    scoped.Remove(item);
+                    scoped.Insert(scoped.IndexOf(target) + (entry.After.Value ? 1 : 0), item);
+                    int position = 0;
+                    // Preserve other scopes' slots as well as their relative order.
+                    for (int i = 0; i < tasks.Count; i++)
+                        if (tasks[i].Scope == item.Scope) tasks[i] = scoped[position++];
+                    break;
                 default: throw new InvalidDataException("日志包含未知操作：" + entry.Action);
             }
         }
@@ -358,8 +392,15 @@ namespace DeskTodo
             if (entry == null || entry.Version != 1 || entry.Sequence < 1 || !Compat.IsGuidN(entry.Id)
                 || entry.Scope != scope || entry.Period != period || !Compat.IsRoundtripTimestamp(entry.Timestamp))
                 throw new InvalidDataException("日志记录版本、编号、时间或归档周期无效。");
-            if (entry.Action != "新建" && entry.Action != "完成" && entry.Action != "恢复" && entry.Action != "修改" && entry.Action != "永久删除")
+            if (entry.Action != "新建" && entry.Action != "完成" && entry.Action != "恢复" && entry.Action != "修改" && entry.Action != "永久删除" && entry.Action != "排序")
                 throw new InvalidDataException("未知的日志操作。");
+            if (entry.Action == "排序")
+            {
+                if (!Compat.IsGuidN(entry.TargetId) || entry.TargetId == entry.Id || !entry.After.HasValue)
+                    throw new InvalidDataException("排序日志的目标或方向无效。");
+            }
+            else if (entry.TargetId != null || entry.After.HasValue)
+                throw new InvalidDataException("非排序日志包含排序字段。");
             // Historical titles were accepted by the runtime/version that wrote
             // them. Keep their exact text; applying today's normalization during
             // replay would reject valid legacy records on another CLR.
@@ -487,7 +528,7 @@ namespace DeskTodo
 
         private static TodoEvent CloneEvent(TodoEvent entry)
         {
-            return new TodoEvent { Version = entry.Version, Sequence = entry.Sequence, Timestamp = entry.Timestamp, Action = entry.Action, Id = entry.Id, Scope = entry.Scope, Period = entry.Period, Title = entry.Title };
+            return new TodoEvent { Version = entry.Version, Sequence = entry.Sequence, Timestamp = entry.Timestamp, Action = entry.Action, Id = entry.Id, Scope = entry.Scope, Period = entry.Period, Title = entry.Title, TargetId = entry.TargetId, After = entry.After };
         }
 
         private static InvalidDataException Corrupt(string path, int line, string message, Exception inner)

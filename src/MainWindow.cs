@@ -23,10 +23,17 @@ namespace DeskTodo
         readonly Dictionary<string, double> scrolls = new Dictionary<string, double>();
         readonly Dictionary<string, Button> tabs = new Dictionary<string, Button>();
         readonly Dictionary<string, CheckBox> checks = new Dictionary<string, CheckBox>();
-        readonly Brush ink = new SolidColorBrush(Color.FromRgb(35, 51, 46));
-        readonly Brush muted = new SolidColorBrush(Color.FromRgb(94, 111, 101));
-        readonly Brush green = new SolidColorBrush(Color.FromRgb(227, 238, 225));
-        readonly Brush danger = new SolidColorBrush(Color.FromRgb(162, 49, 46));
+        Brush ink, muted, green, danger, inputBackground, outline, divider;
+        BitmapSource backgroundBitmap;
+        string loadedBackgroundAsset, backgroundWarning;
+        EdgeResizer edgeResizer;
+        ScrollViewer settingsScroll;
+        bool taskDragging;
+        string dragCandidate;
+        string dragPayload;
+        Point dragStart;
+        Border dropMarker;
+        const string MoveFormat = "DeskTodo.TaskMove";
         ControlTemplate buttonTemplate, checkTemplate;
         Border surface;
         Grid shell;
@@ -58,6 +65,7 @@ namespace DeskTodo
         public MainWindow(TodoStore store, UserSettings settings, bool isolated, bool smoke)
         {
             this.store = store; this.settings = settings; this.isolated = isolated; this.smoke = smoke;
+            LoadPalette();
             scope = scopes.Contains(settings.Scope) ? settings.Scope : "day";
             foreach (string s in scopes) { drafts[s] = ""; scrolls[s] = 0; }
             Title = "待办助手"; Width = settings.WindowWidth; Height = settings.WindowHeight; MinHeight = 220; MinWidth = 260;
@@ -77,8 +85,10 @@ namespace DeskTodo
             MouseLeave += delegate { ResetRotation(); };
             PreviewKeyDown += delegate { keyboardPauseUntil = monotonic.Elapsed.TotalMilliseconds + 30000; ResetRotation(); };
             PreviewMouseDown += delegate { keyboardPauseUntil = 0; };
+            PreviewMouseLeftButtonUp += delegate { dragCandidate = null; };
+            PreviewMouseMove += StartTaskDrag;
             LocationChanged += delegate { if (initialized && !smoke) { settings.Left = Left; settings.Top = Top; QueueSave(); } if (pinOverlay != null) pinOverlay.Sync(); };
-            SizeChanged += delegate { if (taskHeading != null) taskHeading.Visibility = pinned || Height < 300 ? Visibility.Collapsed : Visibility.Visible; if (pinOverlay != null) pinOverlay.Sync(); };
+            SizeChanged += delegate { if (taskHeading != null) taskHeading.Visibility = pinned || Height < 300 ? Visibility.Collapsed : Visibility.Visible; if (backgroundBitmap != null) ApplyAppearance(); if (pinOverlay != null) pinOverlay.Sync(); };
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged += DisplayChanged;
             Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e) { if (!exiting && !smoke) { e.Cancel = true; HideToTray(); } };
             Loaded += delegate
@@ -92,6 +102,7 @@ namespace DeskTodo
                 }
                 if (!String.IsNullOrEmpty(store.Warning)) Notify(store.Warning);
                 else if (!String.IsNullOrEmpty(SettingsStore.Warning)) Notify(SettingsStore.Warning);
+                if (!String.IsNullOrEmpty(backgroundWarning)) Notify(backgroundWarning);
             };
             KeyDown += delegate(object sender, KeyEventArgs e) { if (!pinned && e.Key == Key.Escape && !dialogOpen && view != "tasks") { BuildTasks(); e.Handled = true; } };
         }
@@ -131,7 +142,7 @@ namespace DeskTodo
             var border = new FrameworkElementFactory(typeof(Border), "checkBorder");
             border.SetValue(FrameworkElement.WidthProperty, 16.0); border.SetValue(FrameworkElement.HeightProperty, 16.0);
             border.SetValue(Border.BorderBrushProperty, muted); border.SetValue(Border.BorderThicknessProperty, new Thickness(1));
-            border.SetValue(Border.CornerRadiusProperty, new CornerRadius(2)); border.SetValue(Border.BackgroundProperty, Brushes.White);
+            border.SetValue(Border.CornerRadiusProperty, new CornerRadius(2)); border.SetValue(Border.BackgroundProperty, inputBackground);
             var tick = new FrameworkElementFactory(typeof(System.Windows.Shapes.Path), "checkMark");
             tick.SetValue(System.Windows.Shapes.Path.DataProperty, Geometry.Parse("M 2,7 L 5,10 L 11,3"));
             tick.SetValue(System.Windows.Shapes.Shape.StrokeProperty, ink); tick.SetValue(System.Windows.Shapes.Shape.StrokeThicknessProperty, 2.0);
@@ -145,8 +156,12 @@ namespace DeskTodo
         void AddRow(UIElement element, int row) { Grid.SetRow(element, row); shell.Children.Add(element); }
         void BuildShell()
         {
-            surface = new Border { CornerRadius = new CornerRadius(10), BorderBrush = new SolidColorBrush(Color.FromRgb(198, 211, 198)), BorderThickness = new Thickness(1), Padding = new Thickness(10, 7, 10, 7) };
-            ApplyAppearance(); Content = surface;
+            surface = new Border { CornerRadius = new CornerRadius(10), BorderBrush = outline, BorderThickness = new Thickness(1), Padding = new Thickness(10, 7, 10, 7) };
+            ApplyAppearance();
+            if (edgeResizer != null) edgeResizer.Dispose();
+            var root = new Grid(); root.Children.Add(surface); Content = root;
+            edgeResizer = new EdgeResizer(this, WorkingArea, delegate { dragCandidate = null; ResetRotation(); }, FinishResize);
+            root.Children.Add(edgeResizer.Layer); edgeResizer.Enabled = !pinned;
             shell = new Grid(); surface.Child = shell;
             foreach (var h in new[] { GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto }) shell.RowDefinitions.Add(new RowDefinition { Height = h });
             var title = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 4) }; titleBar = title;
@@ -179,6 +194,7 @@ namespace DeskTodo
             compactPin.Content = PinnedOverlay.CreatePinGlyph(ink, pinned);
             noticeLabel.Visibility = pinned || String.IsNullOrEmpty(noticeLabel.Text) ? Visibility.Collapsed : Visibility.Visible;
             shell.IsHitTestVisible = !pinned;
+            if (edgeResizer != null) edgeResizer.Enabled = !pinned;
         }
         void ChangePinnedFromClick(bool value)
         {
@@ -207,9 +223,92 @@ namespace DeskTodo
         }
         void ApplyAppearance()
         {
-            if (surface != null) surface.Background = new SolidColorBrush(Color.FromArgb((byte)(settings.BackgroundOpacity * 255), 247, 250, 244));
-            Topmost = settings.AlwaysOnTop; FontSize = settings.FontSize;
+            EnsureBackgroundImage();
+            Color background = ParseColor(settings.BackgroundColor);
+            if (surface != null && backgroundBitmap != null)
+            {
+                var rectangle = new RectangleGeometry(new Rect(0, 0, Math.Max(1, Width), Math.Max(1, Height)));
+                var drawings = new DrawingGroup();
+                drawings.Children.Add(new GeometryDrawing(new SolidColorBrush(background), null, rectangle));
+                var picture = new ImageBrush(backgroundBitmap) { Stretch = settings.ImageLayout == "fit" ? Stretch.Uniform : settings.ImageLayout == "stretch" ? Stretch.Fill : Stretch.UniformToFill, AlignmentX = AlignmentX.Center, AlignmentY = AlignmentY.Center, Opacity = settings.ImageOpacity };
+                drawings.Children.Add(new GeometryDrawing(picture, null, rectangle));
+                surface.Background = new DrawingBrush(drawings) { Stretch = Stretch.Fill, Opacity = settings.BackgroundOpacity };
+            }
+            else if (surface != null)
+            {
+                background.A = (byte)(settings.BackgroundOpacity * 255); surface.Background = new SolidColorBrush(background);
+            }
+            Topmost = settings.AlwaysOnTop; FontSize = settings.FontSize; Foreground = ink;
             if (pinOverlay != null) pinOverlay.Sync();
+        }
+        void EnsureBackgroundImage()
+        {
+            if (loadedBackgroundAsset == settings.BackgroundImage) return;
+            loadedBackgroundAsset = settings.BackgroundImage; backgroundBitmap = null; backgroundWarning = null;
+            if (String.IsNullOrEmpty(settings.BackgroundImage)) return;
+            try { backgroundBitmap = BackgroundImages.Load(store.DataDirectory, settings.BackgroundImage); }
+            catch (Exception e) { backgroundWarning = "背景图片无法读取，暂用背景颜色；可重新选择图片。" + e.Message; }
+        }
+        void ImportBackground(string path)
+        {
+            string name = BackgroundImages.Import(store.DataDirectory, path);
+            BitmapSource bitmap = BackgroundImages.Load(store.DataDirectory, name);
+            settings.BackgroundImage = name; loadedBackgroundAsset = name; backgroundBitmap = bitmap; backgroundWarning = null;
+            RebuildTheme(); SaveSettings();
+        }
+        void RemoveBackground()
+        {
+            settings.BackgroundImage = ""; RebuildTheme(); SaveSettings();
+        }
+        static Color ParseColor(string value) { return (Color)ColorConverter.ConvertFromString(value); }
+        static Color Blend(Color a, Color b, double amount)
+        {
+            return Color.FromRgb((byte)Math.Round(a.R + (b.R - a.R) * amount), (byte)Math.Round(a.G + (b.G - a.G) * amount), (byte)Math.Round(a.B + (b.B - a.B) * amount));
+        }
+        void LoadPalette()
+        {
+            Color bg = ParseColor(settings.BackgroundColor), fg = ParseColor(settings.FontColor);
+            bool original = String.Equals(settings.BackgroundColor, UserSettings.DefaultBackgroundColor, StringComparison.OrdinalIgnoreCase) && String.Equals(settings.FontColor, UserSettings.DefaultFontColor, StringComparison.OrdinalIgnoreCase);
+            ink = new SolidColorBrush(fg);
+            muted = new SolidColorBrush(original ? Color.FromRgb(94, 111, 101) : Blend(fg, bg, 0.25));
+            green = new SolidColorBrush(original ? Color.FromRgb(227, 238, 225) : Blend(bg, fg, 0.12));
+            outline = new SolidColorBrush(original ? Color.FromRgb(198, 211, 198) : Blend(bg, fg, 0.3));
+            divider = new SolidColorBrush(original ? Color.FromRgb(216, 225, 214) : Blend(bg, fg, 0.18));
+            inputBackground = new SolidColorBrush(original ? Colors.White : Blend(bg, fg, 0.04));
+            danger = new SolidColorBrush(bg.R + bg.G + bg.B < 360 ? Color.FromRgb(255, 140, 140) : Color.FromRgb(162, 49, 46));
+        }
+        void RebuildTheme()
+        {
+            CaptureDraft(); string previousView = view; string notice = noticeLabel.Text;
+            double offset = settingsScroll != null ? settingsScroll.VerticalOffset : 0;
+            bool wasPinned = pinned; int oldPage = pinnedPage;
+            double oldPageTime = nextPageAt, oldRotationTime = nextRotation, oldManualTime = manualPagingUntil;
+            if (wasPinned) pinOverlay.Exit();
+            LoadPalette(); buttonTemplate = checkTemplate = null; BuildShell();
+            if (previousView == "settings") { BuildSettings(); UpdateLayout(); settingsScroll.ScrollToVerticalOffset(offset); }
+            else if (previousView == "history") BuildHistory(); else BuildTasks();
+            if (wasPinned)
+            {
+                UpdateLayout(); ConfigurePinnedPages(); ShowPinnedPage(oldPage);
+                nextPageAt = oldPageTime; nextRotation = oldRotationTime; manualPagingUntil = oldManualTime;
+                if (IsVisible) pinOverlay.Enter(compactPin, ink, Brushes.Transparent);
+            }
+            Notify(notice); QueueSave();
+        }
+        void RestoreDefaultColors()
+        {
+            settings.BackgroundColor = UserSettings.DefaultBackgroundColor;
+            settings.FontColor = UserSettings.DefaultFontColor;
+            RebuildTheme(); SaveSettings();
+        }
+        void FinishResize()
+        {
+            settings.WindowWidth = Width; settings.WindowHeight = Height; settings.Left = Left; settings.Top = Top;
+            QueueSave(); ResetRotation();
+            if (view == "settings")
+            {
+                double offset = settingsScroll.VerticalOffset; BuildSettings(); UpdateLayout(); settingsScroll.ScrollToVerticalOffset(offset);
+            }
         }
         void UpdateTabs()
         {
@@ -242,7 +341,7 @@ namespace DeskTodo
             {
             var add = new StackPanel { Margin = new Thickness(0, 5, 0, 0) };
             var form = new DockPanel { Margin = new Thickness(0, 5, 0, 0) }; var addBtn = Btn("添加", AddTask); DockPanel.SetDock(addBtn, Dock.Right); form.Children.Add(addBtn);
-            entry = new TextBox { Text = drafts[scope], MaxLength = 120, Padding = new Thickness(7), Margin = new Thickness(0, 2, 4, 2), VerticalContentAlignment = VerticalAlignment.Center, ToolTip = "输入任务标题，按 Enter 添加" };
+            entry = new TextBox { Text = drafts[scope], Foreground = ink, Background = inputBackground, BorderBrush = outline, MaxLength = 120, Padding = new Thickness(7), Margin = new Thickness(0, 2, 4, 2), VerticalContentAlignment = VerticalAlignment.Center, ToolTip = "输入任务标题，按 Enter 添加" };
             entry.TextChanged += delegate { drafts[scope] = entry.Text; ResetRotation(); };
             entry.KeyDown += delegate(object sender, KeyEventArgs e) { if (e.Key == Key.Enter) { AddTask(); e.Handled = true; } };
             form.Children.Add(entry); add.Children.Add(form); Grid.SetRow(add, 2); grid.Children.Add(add);
@@ -318,7 +417,13 @@ namespace DeskTodo
             foreach (var task in list)
             {
                 var row = new Grid { Margin = new Thickness(0, 4, 2, 4) };
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(27) }); row.ColumnDefinitions.Add(new ColumnDefinition()); row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(pinned ? 0 : 18) }); row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(27) }); row.ColumnDefinitions.Add(new ColumnDefinition()); row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                if (!pinned)
+                {
+                    var handle = Text("≡", 15, muted); handle.Cursor = Cursors.SizeAll; handle.ToolTip = "拖动调整顺序；也可右键上移／下移"; handle.VerticalAlignment = VerticalAlignment.Top; handle.Margin = new Thickness(0, 4, 0, 0);
+                    handle.MouseLeftButtonDown += delegate(object sender, MouseButtonEventArgs e) { dragCandidate = task.Id; dragStart = e.GetPosition(this); e.Handled = true; };
+                    row.Children.Add(handle);
+                }
                 var check = new CheckBox { IsChecked = TodoStore.IsCompleted(task, now), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(2, 7, 0, 0), ToolTip = "完成／恢复任务" };
                 check.Template = CheckTemplate();
                 System.Windows.Automation.AutomationProperties.SetName(check, "完成：" + task.Title); checks[task.Id] = check;
@@ -328,19 +433,26 @@ namespace DeskTodo
                     catch (Exception e) { check.IsChecked = TodoStore.IsCompleted(task, DateTime.Now); Failure(e); }
                     ResetRotation();
                 };
-                row.Children.Add(check);
+                Grid.SetColumn(check, 1); row.Children.Add(check);
                 var textBox = new StackPanel { Margin = new Thickness(0, 4, 4, 4) }; var label = Text(task.Title, settings.FontSize, TodoStore.IsCompleted(task, now) ? muted : ink);
                 if (TodoStore.IsCompleted(task, now)) label.TextDecorations = TextDecorations.Strikethrough;
                 label.ToolTip = "双击编辑；右键打开任务菜单";
                 label.MouseLeftButtonDown += delegate(object sender, MouseButtonEventArgs e) { if (e.ClickCount == 2) EditTask(task); };
-                var menu = new ContextMenu(); var edit = new MenuItem { Header = "编辑标题" }; edit.Click += delegate { EditTask(task); }; menu.Items.Add(edit);
+                var menu = new ContextMenu { Background = inputBackground, Foreground = ink }; var edit = new MenuItem { Header = "编辑标题" }; edit.Click += delegate { EditTask(task); }; menu.Items.Add(edit);
+                int index = list.IndexOf(task);
+                var up = new MenuItem { Header = "上移一项", IsEnabled = index > 0 }; up.Click += delegate { MoveTaskBy(task.Id, -1); }; menu.Items.Add(up);
+                var down = new MenuItem { Header = "下移一项", IsEnabled = index < list.Count - 1 }; down.Click += delegate { MoveTaskBy(task.Id, 1); }; menu.Items.Add(down);
                 var remove = new MenuItem { Header = "永久删除", Foreground = danger }; remove.Click += delegate { DeleteTask(task); }; menu.Items.Add(remove); label.ContextMenu = menu;
+                if (!pinned) ((FrameworkElement)row.Children[0]).ContextMenu = menu;
                 menu.Opened += delegate { contextMenuOpen = true; }; menu.Closed += delegate { contextMenuOpen = false; ResetRotation(); };
                 textBox.Children.Add(label);
                 if (scope == "day" && task.CreatedPeriod != TodoStore.Period("day", now)) textBox.Children.Add(Text("往期未完成 · " + task.CreatedPeriod, 11, muted));
-                Grid.SetColumn(textBox, 1); row.Children.Add(textBox);
-                if (scope != "day" && !pinned) { var delete = Btn("×", delegate { DeleteTask(task); }); delete.ToolTip = "永久删除"; System.Windows.Automation.AutomationProperties.SetName(delete, "永久删除：" + task.Title); delete.Background = Brushes.Transparent; delete.Foreground = danger; delete.FontSize = 14; delete.Padding = new Thickness(6, 3, 6, 3); delete.VerticalAlignment = VerticalAlignment.Top; Grid.SetColumn(delete, 2); row.Children.Add(delete); }
-                var border = new Border { BorderBrush = new SolidColorBrush(Color.FromRgb(216, 225, 214)), BorderThickness = new Thickness(0, 0, 0, 1), Child = row }; taskStack.Children.Add(border);
+                Grid.SetColumn(textBox, 2); row.Children.Add(textBox);
+                if (scope != "day" && !pinned) { var delete = Btn("×", delegate { DeleteTask(task); }); delete.ToolTip = "永久删除"; System.Windows.Automation.AutomationProperties.SetName(delete, "永久删除：" + task.Title); delete.Background = Brushes.Transparent; delete.Foreground = danger; delete.FontSize = 14; delete.Padding = new Thickness(6, 3, 6, 3); delete.VerticalAlignment = VerticalAlignment.Top; Grid.SetColumn(delete, 3); row.Children.Add(delete); }
+                var border = new Border { BorderBrush = divider, Background = Brushes.Transparent, BorderThickness = new Thickness(0, 0, 0, 1), Child = row, Tag = task.Id, AllowDrop = !pinned }; taskStack.Children.Add(border);
+                border.DragOver += delegate(object sender, DragEventArgs e) { DragOverTask(border, task.Id, e); };
+                border.DragLeave += delegate { ClearDropMarker(); };
+                border.Drop += delegate(object sender, DragEventArgs e) { DropTask(border, task.Id, e); };
             }
             if (list.Count == 0) taskStack.Children.Add(Text(pinned ? "这个周期还没有待办。" : "这个周期还没有待办。\n在下方输入标题，按 Enter 添加。", settings.FontSize, muted));
             taskScroll.ScrollToVerticalOffset(offset);
@@ -349,6 +461,57 @@ namespace DeskTodo
         {
             if (Compat.IsNullOrWhiteSpace(entry.Text)) { entry.Focus(); return; }
             try { store.Add(scope, entry.Text, DateTime.Now); drafts[scope] = ""; entry.Clear(); RefreshTasks(); taskScroll.ScrollToEnd(); Notify("已保存到本地日志。" + (scope == "day" ? "" : "此任务将在每个新周期继续出现。")); }
+            catch (Exception e) { Failure(e); }
+        }
+        void StartTaskDrag(object sender, MouseEventArgs e)
+        {
+            if (pinned || taskDragging || (edgeResizer != null && edgeResizer.IsResizing) || dragCandidate == null || e.LeftButton != MouseButtonState.Pressed) return;
+            Point p = e.GetPosition(this);
+            if (Math.Abs(p.X - dragStart.X) < SystemParameters.MinimumHorizontalDragDistance && Math.Abs(p.Y - dragStart.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+            string id = dragCandidate; dragCandidate = null; taskDragging = true;
+            dragPayload = Guid.NewGuid().ToString("N") + ":" + id;
+            try { DragDrop.DoDragDrop(this, new DataObject(MoveFormat, dragPayload), DragDropEffects.Move); }
+            finally { taskDragging = false; dragPayload = null; ClearDropMarker(); ResetRotation(); }
+        }
+        string GetTaskDrag(DragEventArgs e)
+        {
+            if (pinned || !taskDragging || !e.Data.GetDataPresent(MoveFormat)) return null;
+            string data = e.Data.GetData(MoveFormat) as string;
+            return data != null && data == dragPayload ? data.Substring(33) : null;
+        }
+        void ClearDropMarker()
+        {
+            if (dropMarker != null) { dropMarker.BorderBrush = divider; dropMarker.BorderThickness = new Thickness(0, 0, 0, 1); dropMarker = null; }
+        }
+        void DragOverTask(Border border, string target, DragEventArgs e)
+        {
+            var data = GetTaskDrag(e); e.Handled = true; e.Effects = DragDropEffects.None;
+            if (data == null) { ClearDropMarker(); return; }
+            double y = e.GetPosition(taskScroll).Y;
+            if (y < 24) taskScroll.ScrollToVerticalOffset(taskScroll.VerticalOffset - 18);
+            else if (y > taskScroll.ActualHeight - 24) taskScroll.ScrollToVerticalOffset(taskScroll.VerticalOffset + 18);
+            if (data == target) { ClearDropMarker(); return; }
+            e.Effects = DragDropEffects.Move; ClearDropMarker(); dropMarker = border; border.BorderBrush = ink;
+            border.BorderThickness = e.GetPosition(border).Y > border.ActualHeight / 2 ? new Thickness(0, 0, 0, 2) : new Thickness(0, 2, 0, 0);
+        }
+        void DropTask(Border border, string target, DragEventArgs e)
+        {
+            var data = GetTaskDrag(e); e.Handled = true; e.Effects = DragDropEffects.None;
+            if (data == null) return;
+            bool after = e.GetPosition(border).Y > border.ActualHeight / 2;
+            ClearDropMarker(); MoveTask(data, target, after); e.Effects = DragDropEffects.Move;
+        }
+        void MoveTaskBy(string id, int direction)
+        {
+            var visible = store.Tasks.Where(t => TodoStore.IsVisible(t, scope, DateTime.Now)).ToList();
+            int index = visible.FindIndex(t => t.Id == id), next = index + direction;
+            if (index < 0 || next < 0 || next >= visible.Count) return;
+            MoveTask(id, visible[next].Id, direction > 0);
+        }
+        void MoveTask(string id, string target, bool after)
+        {
+            if (pinned) return;
+            try { store.Move(id, target, after, DateTime.Now); RefreshTasks(); Notify("待办顺序已保存。"); }
             catch (Exception e) { Failure(e); }
         }
         void DeleteTask(TodoItem task)
@@ -365,9 +528,9 @@ namespace DeskTodo
         void EditTask(TodoItem task)
         {
             dialogOpen = true;
-            var dialog = new Window { Title = "编辑任务", Owner = this, Width = 370, Height = 180, ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner, FontFamily = FontFamily, FontSize = 14, Background = Brushes.WhiteSmoke, ShowInTaskbar = false };
+            var dialog = new Window { Title = "编辑任务", Owner = this, Width = 370, Height = 180, ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner, FontFamily = FontFamily, FontSize = 14, Background = inputBackground, ShowInTaskbar = false };
             var stack = new StackPanel { Margin = new Thickness(16) }; stack.Children.Add(Text("任务标题", 12, muted));
-            var input = new TextBox { Text = task.Title, MaxLength = 120, Margin = new Thickness(0, 8, 0, 10), Padding = new Thickness(6) }; stack.Children.Add(input);
+            var input = new TextBox { Text = task.Title, Foreground = ink, Background = inputBackground, BorderBrush = outline, MaxLength = 120, Margin = new Thickness(0, 8, 0, 10), Padding = new Thickness(6) }; stack.Children.Add(input);
             var save = Btn("保存", delegate { if (Compat.IsNullOrWhiteSpace(input.Text)) return; try { store.Rename(task.Id, input.Text, DateTime.Now); dialog.DialogResult = true; } catch (Exception e) { MessageBox.Show(dialog, e.Message, "保存失败"); } }); save.IsDefault = true; stack.Children.Add(save); dialog.Content = stack;
             dialog.Loaded += delegate { input.Focus(); input.SelectAll(); };
             try { if (dialog.ShowDialog() == true) { RefreshTasks(); Notify("标题已保存，原来的历史记录保留。"); } }
@@ -378,7 +541,7 @@ namespace DeskTodo
             view = "history"; var grid = new Grid();
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); grid.RowDefinitions.Add(new RowDefinition()); grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             var top = new DockPanel { Margin = new Thickness(0, 4, 0, 8) }; var back = Btn("返回", BuildTasks); DockPanel.SetDock(back, Dock.Right); top.Children.Add(back);
-            var filter = new ComboBox { MinWidth = 100, Margin = new Thickness(0, 2, 7, 2) }; string[] vals = { "all", "day", "month", "year" }; foreach (string label in new[] { "全部历史", "日待办", "月待办", "年度待办" }) filter.Items.Add(label); filter.SelectedIndex = Array.IndexOf(vals, historyScope);
+            var filter = new ComboBox { Foreground = Brushes.Black, Background = Brushes.White, MinWidth = 100, Margin = new Thickness(0, 2, 7, 2) }; string[] vals = { "all", "day", "month", "year" }; foreach (string label in new[] { "全部历史", "日待办", "月待办", "年度待办" }) filter.Items.Add(label); filter.SelectedIndex = Array.IndexOf(vals, historyScope);
             filter.SelectionChanged += delegate { historyScope = vals[filter.SelectedIndex]; historyPage = 0; BuildHistory(); }; top.Children.Add(filter); grid.Children.Add(top);
             var all = store.History.Where(e => historyScope == "all" || e.Scope == historyScope).OrderByDescending(e => e.Sequence).ToList(); int maxPage = Math.Max(0, (all.Count - 1) / 50); historyPage = Math.Min(historyPage, maxPage);
             var activeTasks = store.Tasks.ToDictionary(t => t.Id);
@@ -426,10 +589,15 @@ namespace DeskTodo
             CaptureDraft();
             view = "settings"; var outer = new DockPanel(); var heading = new DockPanel { Margin = new Thickness(0, 4, 0, 6) }; var back = Btn("返回", BuildTasks); DockPanel.SetDock(back, Dock.Right); heading.Children.Add(back); heading.Children.Add(Text("设置", 15, ink)); DockPanel.SetDock(heading, Dock.Top); outer.Children.Add(heading);
             var stack = new StackPanel { Margin = new Thickness(0, 0, 8, 8) };
+            AddColorPicker(stack, "背景颜色", settings.BackgroundColor, delegate(string v) { settings.BackgroundColor = v; RebuildTheme(); });
+            AddColorPicker(stack, "字体颜色", settings.FontColor, delegate(string v) { settings.FontColor = v; RebuildTheme(); });
+            stack.Children.Add(Btn("恢复默认配色", RestoreDefaultColors));
+            stack.Children.Add(Text("只恢复背景色和字体颜色，保留自定义色板及其他设置。", 11, muted));
+            AddBackgroundSettings(stack);
             rotationLabel = Text("", 11, muted); stack.Children.Add(rotationLabel); UpdateRotation();
             stack.Children.Add(Option("自动切换 今日／本月／年度", settings.AutoRotate, delegate(bool b) { settings.AutoRotate = b; ResetRotation(); QueueSave(); }));
             stack.Children.Add(Text("切换间隔（3–3600 秒）", 12, muted));
-            var intervalRow = new DockPanel { Margin = new Thickness(0, 5, 0, 5) }; var interval = new TextBox { Text = settings.RotationSeconds.ToString(), Padding = new Thickness(6), MaxLength = 4 };
+            var intervalRow = new DockPanel { Margin = new Thickness(0, 5, 0, 5) }; var interval = new TextBox { Text = settings.RotationSeconds.ToString(), Foreground = ink, Background = inputBackground, BorderBrush = outline, Padding = new Thickness(6), MaxLength = 4 };
             Action applyInterval = delegate { int seconds; if (!Int32.TryParse(interval.Text, out seconds) || seconds < 3 || seconds > 3600) { Notify("切换间隔请输入 3–3600 之间的整数秒。"); return; } settings.RotationSeconds = seconds; ResetRotation(); QueueSave(); Notify("切换间隔已设为 " + seconds + " 秒。"); };
             var apply = Btn("应用", applyInterval); DockPanel.SetDock(apply, Dock.Right); intervalRow.Children.Add(apply); intervalRow.Children.Add(interval); stack.Children.Add(intervalRow); interval.KeyDown += delegate(object s, KeyEventArgs e) { if (e.Key == Key.Enter) applyInterval(); };
             stack.Children.Add(Option("鼠标停留时暂停轮播", settings.PauseOnHover, delegate(bool b) { settings.PauseOnHover = b; QueueSave(); }));
@@ -438,7 +606,7 @@ namespace DeskTodo
             AddSlider(stack, "每页停留", settings.PageSeconds, 3, 60, delegate(double v) { settings.PageSeconds = (int)v; QueueSave(); }, " 秒");
             stack.Children.Add(Text("长列表全部页展示完再切换分类；关闭自动切换时循环当前分类。图钉上滚轮手动翻页，暂停自动翻页和切换 10 秒。", 11, muted));
             stack.Children.Add(Option("始终置顶", settings.AlwaysOnTop, delegate(bool b) { settings.AlwaysOnTop = b; Topmost = b; QueueSave(); }));
-            stack.Children.Add(Option("锁定窗口位置", settings.LockPosition, delegate(bool b) { settings.LockPosition = b; QueueSave(); }));
+            stack.Children.Add(Option("锁定标题栏拖动（仍可缩放）", settings.LockPosition, delegate(bool b) { settings.LockPosition = b; QueueSave(); }));
             var startup = Option("开机自动启动", settings.Startup, delegate(bool b) { });
             startup.IsEnabled = !isolated;
             startup.Click += delegate { try { StartupManager.SetEnabled(startup.IsChecked == true); settings.Startup = startup.IsChecked == true; QueueSave(); Notify("自启动设置已更新。"); } catch (Exception e) { startup.IsChecked = settings.Startup; Failure(e); } };
@@ -448,15 +616,78 @@ namespace DeskTodo
             AddSlider(stack, "窗口宽度", Width, Math.Min(260, workArea.Width), Math.Min(900, workArea.Width), delegate(double v) { settings.WindowWidth = v; Width = v; ClampToScreen(); QueueSave(); }, "");
             AddSlider(stack, "窗口高度", Height, Math.Min(220, workArea.Height), Math.Min(1000, workArea.Height), delegate(double v) { settings.WindowHeight = v; Height = v; ClampToScreen(); QueueSave(); }, "");
             AddSlider(stack, "文字大小", settings.FontSize, 10, 20, delegate(double v) { settings.FontSize = v; FontSize = v; QueueSave(); }, "");
-            stack.Children.Add(Text("尺寸随系统缩放，最大值受当前屏幕工作区限制。图钉可切换仅展示模式，再点图钉恢复操作。", 11, muted));
+            stack.Children.Add(Text("编辑状态下可拖动四边、四角调整大小。尺寸自动保存，最大值受屏幕工作区限制。图钉切换固定展示。", 11, muted));
             stack.Children.Add(Btn("数据目录", delegate { OpenPath(store.DataDirectory); }));
             stack.Children.Add(Btn("历史记录", delegate { historyPage = 0; BuildHistory(); }));
             stack.Children.Add(Btn("立即备份数据", delegate { try { store.CreateBackup(); Notify("备份已保存到数据目录下的 backups 文件夹。"); } catch (Exception e) { Failure(e); } }));
             stack.Children.Add(Btn("打开当前周期 LOG", delegate { string path = Compat.Combine(store.DataDirectory, "logs", scope, TodoStore.Period(scope, DateTime.Now) + ".log"); if (File.Exists(path)) OpenPath(path); else Notify("当前周期尚无操作日志。"); }));
-            stack.Children.Add(Text("待办助手 1.4\n月／年任务每期重新开始；历史记录永久保留。\n双击任务标题或右键可编辑。", 11, muted));
+            stack.Children.Add(Text("待办助手 1.6\n月／年任务每期重新开始；历史记录永久保留。\n双击标题编辑；拖动 ≡ 排序，或右键上移／下移。", 11, muted));
             stack.Children.Add(Btn("收起到托盘", HideToTray));
             stack.Children.Add(Btn("退出程序", ExitApp));
-            outer.Children.Add(new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled }); content.Content = outer; UpdateTabs(); ResetRotation();
+            settingsScroll = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+            outer.Children.Add(settingsScroll); content.Content = outer; UpdateTabs(); ResetRotation();
+        }
+        sealed class NativeDialogOwner : Forms.IWin32Window
+        {
+            public IntPtr Handle { get; private set; }
+            internal NativeDialogOwner(Window window) { Handle = new System.Windows.Interop.WindowInteropHelper(window).Handle; }
+        }
+        void AddBackgroundSettings(StackPanel stack)
+        {
+            var label = Text("背景图片", 12, muted); label.Margin = new Thickness(0, 12, 0, 4); stack.Children.Add(label);
+            var row = new WrapPanel();
+            row.Children.Add(Btn("选择图片…", delegate
+            {
+                dialogOpen = true;
+                try
+                {
+                    using (var picker = new Forms.OpenFileDialog { Title = "选择背景图片", Filter = "图片 (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp", CheckFileExists = true, Multiselect = false, RestoreDirectory = true })
+                    {
+                        if (picker.ShowDialog(new NativeDialogOwner(this)) == Forms.DialogResult.OK)
+                        {
+                            try { ImportBackground(picker.FileName); }
+                            catch (Exception error) { MessageBox.Show(this, "图片未更换：" + error.Message, "背景图片", MessageBoxButton.OK, MessageBoxImage.Information); }
+                        }
+                    }
+                }
+                finally { dialogOpen = false; ResetRotation(); }
+            }));
+            var remove = Btn("移除图片", RemoveBackground); remove.IsEnabled = !String.IsNullOrEmpty(settings.BackgroundImage); row.Children.Add(remove); stack.Children.Add(row);
+            stack.Children.Add(Text(String.IsNullOrEmpty(settings.BackgroundImage) ? "未设置背景图片。" : backgroundBitmap == null ? "背景图片不可用，请重新选择。" : "已使用本地背景图片。", 11, muted));
+            var layout = new ComboBox { FontSize = 12, Foreground = Brushes.Black, Background = Brushes.White, Margin = new Thickness(0, 6, 0, 4) };
+            foreach (string title in new[] { "填满（等比裁剪）", "完整显示（等比）", "拉伸铺满" }) layout.Items.Add(title);
+            string[] values = { "fill", "fit", "stretch" }; layout.SelectedIndex = Array.IndexOf(values, settings.ImageLayout);
+            layout.SelectionChanged += delegate { if (layout.SelectedIndex < 0) return; settings.ImageLayout = values[layout.SelectedIndex]; ApplyAppearance(); QueueSave(); };
+            stack.Children.Add(layout);
+            AddSlider(stack, "图片不透明度", settings.ImageOpacity * 100, 0, 100, delegate(double value) { settings.ImageOpacity = value / 100; ApplyAppearance(); QueueSave(); }, "%");
+            stack.Children.Add(Text("图片自动保存到本地。背景不透明度同时作用于颜色和图片。", 11, muted));
+        }
+        void AddColorPicker(StackPanel stack, string title, string color, Action<string> apply)
+        {
+            stack.Children.Add(Text(title, 12, muted));
+            var row = new DockPanel { Margin = new Thickness(0, 4, 0, 8) };
+            var hex = new TextBox { Text = color, MaxLength = 7, Padding = new Thickness(4), VerticalContentAlignment = VerticalAlignment.Center, Foreground = ink, Background = inputBackground, BorderBrush = outline };
+            Action commit = delegate { string value = hex.Text.Trim(); if (!UserSettings.IsValidColor(value)) { Notify("颜色请输入 #RRGGBB，例如 #23332E。"); return; } apply(value.ToUpperInvariant()); };
+            var choose = Btn("选择", delegate
+            {
+                dialogOpen = true;
+                try
+                {
+                    Color current = ParseColor(color);
+                    using (var picker = new PersistentColorDialog { Color = System.Drawing.Color.FromArgb(current.R, current.G, current.B), CustomColors = (int[])settings.CustomColors.Clone(), FullOpen = true, AnyColor = true })
+                    {
+                        var result = picker.ShowDialog(new NativeDialogOwner(this));
+                        settings.CustomColors = picker.SavedCustomColors; SaveSettings();
+                        if (result == Forms.DialogResult.OK) apply("#" + picker.Color.R.ToString("X2") + picker.Color.G.ToString("X2") + picker.Color.B.ToString("X2"));
+                    }
+                }
+                finally { dialogOpen = false; ResetRotation(); }
+            });
+            DockPanel.SetDock(choose, Dock.Right); row.Children.Add(choose);
+            var confirm = Btn("应用", commit); DockPanel.SetDock(confirm, Dock.Right); row.Children.Add(confirm);
+            var swatch = new Border { Width = 20, Margin = new Thickness(0, 2, 5, 2), Background = new SolidColorBrush(ParseColor(color)), BorderBrush = muted, BorderThickness = new Thickness(1) };
+            DockPanel.SetDock(swatch, Dock.Left); row.Children.Add(swatch); row.Children.Add(hex); stack.Children.Add(row);
+            hex.KeyDown += delegate(object sender, KeyEventArgs e) { if (e.Key == Key.Enter) { commit(); e.Handled = true; } };
         }
         void AddSlider(StackPanel stack, string label, double value, double min, double max, Action<double> change, string unit)
         {
@@ -465,6 +696,7 @@ namespace DeskTodo
         }
         void Tick()
         {
+            if (taskDragging || (edgeResizer != null && edgeResizer.IsResizing)) { UpdateRotation(); return; }
             if (pinned) pinOverlay.Sync();
             if (lastDate != DateTime.Today) { lastDate = DateTime.Today; CaptureDraft(); if (view == "tasks") BuildTasks(); else if (view == "history") BuildHistory(); else UpdateTabs(); }
             if (pinned) { AdvancePinnedDisplay(); return; }
@@ -476,7 +708,7 @@ namespace DeskTodo
         }
         bool RotationPaused()
         {
-            return !IsVisible || dialogOpen || contextMenuOpen || view != "tasks" || (!pinned && (monotonic.Elapsed.TotalMilliseconds < keyboardPauseUntil || (entry != null && (entry.IsKeyboardFocusWithin || !Compat.IsNullOrWhiteSpace(entry.Text))) || (settings.PauseOnHover && IsMouseOver)));
+            return !IsVisible || dialogOpen || contextMenuOpen || taskDragging || (edgeResizer != null && edgeResizer.IsResizing) || view != "tasks" || (!pinned && (monotonic.Elapsed.TotalMilliseconds < keyboardPauseUntil || (entry != null && (entry.IsKeyboardFocusWithin || !Compat.IsNullOrWhiteSpace(entry.Text))) || (settings.PauseOnHover && IsMouseOver)));
         }
         void ResetRotation() { nextRotation = monotonic.Elapsed.TotalMilliseconds + settings.RotationSeconds * 1000; }
         void UpdateRotation()
@@ -525,14 +757,18 @@ namespace DeskTodo
         {
             trayIcon = System.Drawing.Icon.ExtractAssociatedIcon(System.Reflection.Assembly.GetEntryAssembly().Location);
             tray = new Forms.NotifyIcon { Text = "待办助手", Icon = trayIcon ?? System.Drawing.SystemIcons.Application, Visible = true };
-            var menu = new Forms.ContextMenuStrip(); menu.Items.Add("显示待办", null, delegate { Dispatcher.BeginInvoke(new Action(Reveal)); }); menu.Items.Add("设置", null, delegate { Dispatcher.BeginInvoke(new Action(delegate { Reveal(); BuildSettings(); })); }); menu.Items.Add("数据目录", null, delegate { OpenPath(store.DataDirectory); }); menu.Items.Add(new Forms.ToolStripSeparator()); menu.Items.Add("退出", null, delegate { Dispatcher.BeginInvoke(new Action(ExitApp)); }); tray.ContextMenuStrip = menu; tray.DoubleClick += delegate { Dispatcher.BeginInvoke(new Action(Reveal)); };
+            var menu = new Forms.ContextMenuStrip(); menu.Items.Add("显示待办", null, delegate { Dispatcher.BeginInvoke(new Action(Reveal)); }); menu.Items.Add("设置", null, delegate { Dispatcher.BeginInvoke(new Action(delegate { Reveal(); BuildSettings(); })); });
+            menu.Items.Add("恢复默认配色", null, delegate { Dispatcher.BeginInvoke(new Action(RestoreDefaultColors)); });
+            var removeImage = menu.Items.Add("移除背景图片", null, delegate { Dispatcher.BeginInvoke(new Action(RemoveBackground)); });
+            menu.Opening += delegate { removeImage.Enabled = !String.IsNullOrEmpty(settings.BackgroundImage); };
+            menu.Items.Add("数据目录", null, delegate { OpenPath(store.DataDirectory); }); menu.Items.Add(new Forms.ToolStripSeparator()); menu.Items.Add("退出", null, delegate { Dispatcher.BeginInvoke(new Action(ExitApp)); }); tray.ContextMenuStrip = menu; tray.DoubleClick += delegate { Dispatcher.BeginInvoke(new Action(Reveal)); };
         }
         void HideToTray() { CaptureDraft(); Hide(); ResetRotation(); }
         public void Reveal() { if (pinned) SetPinned(false); if (IsVisible) Hide(); Show(); WindowState = WindowState.Normal; ClampToScreen(); Activate(); ResetRotation(); }
         void ExitApp() { exiting = true; SaveSettings(); Cleanup(); Close(); Application.Current.Shutdown(); }
         public void Cleanup()
         {
-            if (cleaned) return; cleaned = true; Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= DisplayChanged; if (pinOverlay != null) pinOverlay.Dispose(); if (ticker != null) ticker.Stop(); if (saveTimer != null) saveTimer.Stop(); if (tray != null) { tray.Visible = false; tray.Dispose(); } if (trayIcon != null) trayIcon.Dispose(); SaveSettings();
+            if (cleaned) return; cleaned = true; Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= DisplayChanged; if (edgeResizer != null) edgeResizer.Dispose(); if (pinOverlay != null) pinOverlay.Dispose(); if (ticker != null) ticker.Stop(); if (saveTimer != null) saveTimer.Stop(); if (tray != null) { tray.Visible = false; tray.Dispose(); } if (trayIcon != null) trayIcon.Dispose(); SaveSettings();
         }
         public void RunSmokeTest(string imagePath)
         {
@@ -591,10 +827,12 @@ namespace DeskTodo
             settings.WindowWidth = previousWidth; settings.WindowHeight = previousHeight; Width = previousWidth; Height = previousHeight; settings.FontSize = previousFont; settings.BackgroundOpacity = previousOpacity; ApplyAppearance();
             settings.AutoRotate = false; scope = "month"; BuildTasks();
             RunPagingSmokeTest();
+            RunAppearanceOrderSmokeTest(imagePath);
             CreateTray(); if (!tray.Visible) throw new Exception("Tray icon was not created");
+            RunBackgroundPaletteSmokeTest(imagePath);
             HideToTray(); if (IsVisible) throw new Exception("Hide to tray failed");
             Reveal(); if (!IsVisible) throw new Exception("Reveal from tray failed"); Left = -10000; Top = -10000;
-            BuildSettings(); BuildTasks(); UpdateRotation(); UpdateLayout();
+            BuildSettings(); BuildTasks(); Notify(""); UpdateRotation(); UpdateLayout();
             if (!Directory.GetFiles(Compat.Combine(store.DataDirectory, "logs"), "*.log", SearchOption.AllDirectories).Any()) throw new Exception("No log files");
             CapturePreview(imagePath);
             SettingsStore.Save(store.DataDirectory, settings);
@@ -635,6 +873,109 @@ namespace DeskTodo
         {
             UpdateLayout();
             var bitmap = new RenderTargetBitmap((int)ActualWidth, (int)ActualHeight, 96, 96, PixelFormats.Pbgra32); bitmap.Render(this); var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(bitmap)); using (var stream = File.Create(imagePath)) encoder.Save(stream);
+        }
+        void RunAppearanceOrderSmokeTest(string imagePath)
+        {
+            string previousBackground = settings.BackgroundColor, previousText = settings.FontColor;
+            double previousWidth = Width, previousHeight = Height;
+            scope = "month"; BuildTasks(); entry.Text = "换色与排序时保留的草稿";
+            var before = store.Tasks.Where(t => t.Scope == scope).ToList();
+            var last = before.Last(); bool complete = TodoStore.IsCompleted(last, DateTime.Now);
+            MoveTaskBy(last.Id, -1);
+            if (store.Tasks.Where(t => t.Scope == scope).Select(t => t.Id).ElementAt(before.Count - 2) != last.Id || TodoStore.IsCompleted(store.Tasks.Single(t => t.Id == last.Id), DateTime.Now) != complete || entry.Text != "换色与排序时保留的草稿") throw new Exception("Reorder UI lost state or did not move task");
+            // Drive the actual context-menu command, not just the storage API.
+            UpdateLayout();
+            var taskLabel = FindVisual<TextBlock>(taskStack).First(t => t.Text == last.Title);
+            var down = taskLabel.ContextMenu.Items.OfType<MenuItem>().Single(m => Convert.ToString(m.Header) == "下移一项");
+            down.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            if (store.Tasks.Where(t => t.Scope == scope).Last().Id != last.Id) throw new Exception("Context menu order action failed");
+            settings.BackgroundColor = "#20252B"; settings.FontColor = "#F1F4F8"; RebuildTheme(); UpdateLayout();
+            if (entry.Text != "换色与排序时保留的草稿" || ((SolidColorBrush)ink).Color != ParseColor("#F1F4F8") || ((SolidColorBrush)entry.Background).Color == Colors.White || ((SolidColorBrush)surface.Background).Color.A != (byte)(settings.BackgroundOpacity * 255)) throw new Exception("Custom palette lost draft/opacity or has unreadable input");
+            CapturePreview(imagePath + ".dark.png");
+            BuildSettings(); UpdateLayout();
+            var hex = FindVisual<TextBox>(content).First(); hex.Text = "#37474F";
+            FindButtons(content).First(b => Convert.ToString(b.Content) == "应用").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            if (settings.BackgroundColor != "#37474F" || view != "settings") throw new Exception("Background hex UI did not apply");
+            UpdateLayout(); hex = FindVisual<TextBox>(content).First(); hex.Text = "invalid";
+            FindButtons(content).First(b => Convert.ToString(b.Content) == "应用").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            if (settings.BackgroundColor != "#37474F") throw new Exception("Invalid color was applied");
+            Width = 340; Height = 300; FinishResize();
+            if (settings.WindowWidth != 340 || settings.WindowHeight != 300 || !edgeResizer.Enabled) throw new Exception("Resize did not save dimensions");
+            SettingsStore.Save(store.DataDirectory, settings);
+            var saved = SettingsStore.Load(store.DataDirectory);
+            if (saved.WindowWidth != 340 || saved.WindowHeight != 300 || saved.BackgroundColor != "#37474F" || saved.FontColor != "#F1F4F8") throw new Exception("Custom appearance did not survive reload");
+            SetPinned(true); if (edgeResizer.Enabled || edgeResizer.Layer.IsHitTestVisible) throw new Exception("Fixed mode left resize borders active");
+            SetPinned(false); if (!edgeResizer.Enabled) throw new Exception("Resize borders did not return after unpin");
+            settings.BackgroundColor = previousBackground; settings.FontColor = previousText; Width = previousWidth; Height = previousHeight;
+            settings.WindowWidth = previousWidth; settings.WindowHeight = previousHeight; RebuildTheme(); BuildTasks();
+            if (entry.Text != "换色与排序时保留的草稿") throw new Exception("Theme/settings rebuild lost draft"); entry.Clear();
+        }
+        static IEnumerable<T> FindVisual<T>(DependencyObject root) where T : DependencyObject
+        {
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+            {
+                var child = VisualTreeHelper.GetChild(root, i); var match = child as T;
+                if (match != null) yield return match;
+                foreach (var nested in FindVisual<T>(child)) yield return nested;
+            }
+        }
+        static string SettingsSnapshot(UserSettings value)
+        {
+            using (var stream = new MemoryStream())
+            {
+                new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(UserSettings)).WriteObject(stream, value);
+                return System.Text.Encoding.UTF8.GetString(stream.ToArray());
+            }
+        }
+        void InvokeTrayForTest(string title)
+        {
+            tray.ContextMenuStrip.Items.OfType<Forms.ToolStripMenuItem>().Single(item => item.Text == title).PerformClick();
+            var frame = new DispatcherFrame(); Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(delegate { frame.Continue = false; })); Dispatcher.PushFrame(frame);
+        }
+        void RunBackgroundPaletteSmokeTest(string imagePath)
+        {
+            string originalBg = settings.BackgroundColor, originalFg = settings.FontColor;
+            string originalImage = settings.BackgroundImage, originalLayout = settings.ImageLayout;
+            double originalImageOpacity = settings.ImageOpacity; int[] originalPalette = (int[])settings.CustomColors.Clone();
+            byte[] pixels = new byte[120 * 80 * 4];
+            for (int y = 0; y < 80; y++) for (int x = 0; x < 120; x++)
+            {
+                int i = (y * 120 + x) * 4; pixels[i] = (byte)(160 + x / 2); pixels[i + 1] = (byte)(160 + y); pixels[i + 2] = (byte)(240 - x); pixels[i + 3] = 255;
+            }
+            string source = Path.Combine(store.DataDirectory, "test-background.png");
+            var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(BitmapSource.Create(120, 80, 96, 96, PixelFormats.Bgra32, null, pixels, 480)));
+            using (var stream = File.Create(source)) encoder.Save(stream);
+            BuildTasks(); entry.Text = "图片和配色重置时保留草稿"; ImportBackground(source); File.Delete(source);
+            string imported = settings.BackgroundImage;
+            if (backgroundBitmap == null || !(surface.Background is DrawingBrush) || entry.Text != "图片和配色重置时保留草稿") throw new Exception("Background import lost image/draft");
+            Notify(""); CapturePreview(imagePath + ".image.png");
+            foreach (string mode in new[] { "fill", "fit", "stretch" })
+            {
+                settings.ImageLayout = mode; ApplyAppearance();
+                var drawings = ((DrawingBrush)surface.Background).Drawing as DrawingGroup;
+                var brush = ((GeometryDrawing)drawings.Children[1]).Brush as ImageBrush;
+                if (brush.Stretch != (mode == "fill" ? Stretch.UniformToFill : mode == "fit" ? Stretch.Uniform : Stretch.Fill)) throw new Exception("Wrong image stretch mode");
+            }
+            settings.CustomColors[0] = 0x563412; settings.ImageOpacity = 0.42;
+            settings.BackgroundColor = "#FFFFFF"; settings.FontColor = "#FFFFFF"; RebuildTheme();
+            SettingsStore.Save(store.DataDirectory, settings);
+            var expected = SettingsStore.Load(store.DataDirectory); expected.BackgroundColor = UserSettings.DefaultBackgroundColor; expected.FontColor = UserSettings.DefaultFontColor;
+            InvokeTrayForTest("恢复默认配色");
+            if (SettingsSnapshot(settings) != SettingsSnapshot(expected) || entry.Text != "图片和配色重置时保留草稿") throw new Exception("Tray palette reset changed other settings or draft");
+            SetPinned(true); settings.BackgroundColor = "#101010"; settings.FontColor = "#101010"; RebuildTheme();
+            InvokeTrayForTest("恢复默认配色");
+            if (!pinned || !pinOverlay.IsActive || !pinOverlay.IsOwnerClickThrough || edgeResizer.Enabled || settings.CustomColors[0] != 0x563412 || settings.BackgroundImage != imported) throw new Exception("Pinned tray reset damaged fixed mode/palette/image");
+            InvokeTrayForTest("移除背景图片");
+            if (!pinned || backgroundBitmap != null || settings.BackgroundImage != "" || !(surface.Background is SolidColorBrush)) throw new Exception("Tray image removal failed");
+            SetPinned(false);
+            settings.BackgroundImage = "bg-" + new string('f', 64) + ".png"; RebuildTheme();
+            if (backgroundBitmap != null || String.IsNullOrEmpty(backgroundWarning) || !(surface.Background is SolidColorBrush)) throw new Exception("Missing image did not fall back to solid background");
+            settings.BackgroundImage = imported; loadedBackgroundAsset = null; RebuildTheme();
+            if (backgroundBitmap == null) throw new Exception("Saved image did not reload without original");
+            SettingsStore.Save(store.DataDirectory, settings); store.CreateBackup();
+            if (!Directory.GetFiles(Path.Combine(store.DataDirectory, "backups"), imported, SearchOption.AllDirectories).Any()) throw new Exception("Backup omitted background image");
+            settings.BackgroundColor = originalBg; settings.FontColor = originalFg; settings.BackgroundImage = originalImage; settings.ImageLayout = originalLayout; settings.ImageOpacity = originalImageOpacity; settings.CustomColors = originalPalette;
+            RebuildTheme(); if (entry.Text != "图片和配色重置时保留草稿") throw new Exception("Image edits lost draft"); entry.Clear();
         }
         static IEnumerable<Button> FindButtons(DependencyObject root)
         {

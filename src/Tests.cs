@@ -30,6 +30,9 @@ namespace DeskTodo
                 Run("annual period isolation", AnnualPeriods);
                 Run("idempotent commands and detached snapshots", IdempotencyAndSnapshots);
                 Run("permanent deletion and immutable history", PermanentDelete);
+                Run("manual ordering persists without changing task state", Ordering);
+                Run("invalid and failed ordering cannot commit", OrderingFailures);
+                Run("corrupt ordering references block unsafe replay", OrderingCorruption);
                 Run("single writer lock and release", WriterLock);
                 Run("invalid operations leave data unchanged", Validation);
                 Run("write failure is not committed", FailedWrite);
@@ -39,6 +42,8 @@ namespace DeskTodo
                 Run("trailing garbage after complete JSON is rejected", TrailingGarbage);
                 Run("settings migration and compact limits", delegate { SettingsTests.Run(runRoot); });
                 Run("pinned long-list page coverage", PinnedPagingTests.Run);
+                Run("window edge resize geometry", EdgeResizerTests.Run);
+                Run("managed background images", delegate { BackgroundImagesTests.Run(runRoot); });
                 Console.WriteLine("PASS: " + passed + " independent core scenarios. Data: " + runRoot);
                 return 0;
             }
@@ -251,6 +256,124 @@ namespace DeskTodo
                 store.SetCompleted(added.Id,true,Nov);
                 store.SetCompleted(added.Id,true,Nov);
                 Check(store.History.Count == 2, "Repeated completion duplicated history.");
+            }
+        }
+
+        private static string ScopeOrder(TodoStore store, string scope)
+        {
+            return String.Join(",", store.Tasks.Where(t => t.Scope == scope).Select(t => t.Id).ToArray());
+        }
+
+        private static void Ordering()
+        {
+            string dir = NewDirectory(), a, b, c, d, day1, day2, year1, year2;
+            using (TodoStore store = new TodoStore(dir))
+            {
+                a = store.Add("month", "A", Nov).Id;
+                day1 = store.Add("day", "昨日待办", Nov).Id;
+                b = store.Add("month", "B", Nov).Id;
+                year1 = store.Add("year", "年度一", Nov).Id;
+                c = store.Add("month", "C", Nov).Id;
+                day2 = store.Add("day", "今日待办", Dec).Id;
+                year2 = store.Add("year", "年度二", Nov).Id;
+                store.SetCompleted(a, true, Nov);
+                store.SetCompleted(year1, true, Nov);
+                var before = store.Tasks.ToList(); int history = store.History.Count;
+                store.Move(c, a, false, Dec);
+                Check(ScopeOrder(store, "month") == c + "," + a + "," + b, "Move before target failed.");
+                Check(store.History.Count == history + 1 && store.History.Last().Action == "排序" && store.History.Last().TargetId == a && store.History.Last().After == false && store.History.Last().Period == "2026-12", "Sort event fields/archive period were not persisted.");
+                for (int i = 0; i < before.Count; i++)
+                    if (before[i].Scope != "month") Check(store.Tasks[i].Id == before[i].Id, "Moving one scope changed another scope's slots.");
+                Check(TodoStore.IsCompleted(Find(store, a), Nov) && !TodoStore.IsCompleted(Find(store, a), Dec) && Find(store, a).CreatedPeriod == "2026-11", "Ordering changed completion or original period.");
+                store.Move(c, b, true, Dec);
+                Check(ScopeOrder(store, "month") == a + "," + b + "," + c, "Downward move after target failed.");
+                store.Move(a, c, true, Dec);
+                Check(ScopeOrder(store, "month") == b + "," + c + "," + a, "Moving first item after final item failed.");
+                store.Move(a, b, false, Dec);
+                Check(ScopeOrder(store, "month") == a + "," + b + "," + c, "Moving final item before first item failed.");
+                store.Move(c, a, false, Dec);
+                d = store.Add("month", "追加的待办", Dec).Id;
+                Check(ScopeOrder(store, "month") == c + "," + a + "," + b + "," + d, "A new item disturbed manually ordered tasks.");
+                store.Delete(b, Dec);
+                history = store.History.Count;
+                store.Move(c, c, false, Dec); store.Move(c, a, false, Dec); store.Move(a, c, true, Dec);
+                Check(store.History.Count == history, "No-op moves appended sort events.");
+                TodoEvent detached = store.History.Last(e => e.Action == "排序");
+                detached.TargetId = "not-an-id"; detached.After = !detached.After.Value;
+                Check(store.History.Last(e => e.Action == "排序").TargetId == a && store.History.Last(e => e.Action == "排序").After == false, "History snapshot exposed live ordering fields.");
+                store.Move(day2, day1, false, Dec);
+                store.Move(year2, year1, false, NextYear);
+                Check(ScopeOrder(store, "day") == day2 + "," + day1 && ScopeOrder(store, "year") == year2 + "," + year1, "Daily/annual task moves failed.");
+                Check(TodoStore.IsCompleted(Find(store, year1), Nov) && !TodoStore.IsCompleted(Find(store, year1), NextYear), "Annual move changed cycle state.");
+            }
+            using (TodoStore store = new TodoStore(dir))
+            {
+                Check(ScopeOrder(store, "month") == c + "," + a + "," + d, "Manual month ordering did not survive reload/deletion.");
+                Check(ScopeOrder(store, "day") == day2 + "," + day1 && ScopeOrder(store, "year") == year2 + "," + year1, "Daily/annual order did not survive reload.");
+                Check(TodoStore.IsCompleted(Find(store, a), Nov) && !TodoStore.IsCompleted(Find(store, a), Dec), "Reloaded ordering changed cycle completion.");
+                Check(store.Tasks.Where(t => TodoStore.IsVisible(t, "month", NextYear)).Select(t => t.Id).SequenceEqual(new[] { c, a, d }), "Future month did not preserve manual order.");
+                Check(Find(store, day1).CreatedPeriod == "2026-11-27" && Find(store, day2).CreatedPeriod == "2026-12-01", "Daily ordering changed original periods.");
+            }
+            string firstRecord = File.ReadAllLines(Compat.Combine(dir, "logs", "month", "2026-11.log"), Encoding.UTF8)[0];
+            Check(!firstRecord.Contains("TargetId") && !firstRecord.Contains("After"), "Non-order events unexpectedly require new fields.");
+        }
+
+        private static void OrderingFailures()
+        {
+            string dir = NewDirectory();
+            using (TodoStore store = new TodoStore(dir))
+            {
+                string a = store.Add("month", "A", Nov).Id, b = store.Add("month", "B", Nov).Id;
+                string y = store.Add("year", "其他分类", Nov).Id;
+                string deleted = store.Add("month", "已删除", Nov).Id; store.Delete(deleted, Nov);
+                int count = store.History.Count;
+                Throws(delegate { store.Move(a, y, true, Nov); }, "Cross-scope ordering accepted.");
+                Throws(delegate { store.Move("missing", b, true, Nov); }, "Missing source accepted.");
+                Throws(delegate { store.Move(a, "missing", false, Nov); }, "Missing target accepted.");
+                Throws(delegate { store.Move(deleted, a, false, Nov); }, "Deleted source accepted.");
+                Throws(delegate { store.Move(a, deleted, true, Nov); }, "Deleted target accepted.");
+                Throws(delegate { store.Move(a, null, true, Nov); }, "Null target accepted.");
+                Check(store.History.Count == count && ScopeOrder(store, "month") == a + "," + b, "Invalid ordering mutated state.");
+                string log = Compat.Combine(dir, "logs", "month", "2026-11.log");
+                long length = new FileInfo(log).Length;
+                using (FileStream held = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    Throws(delegate { store.Move(b, a, false, Nov); }, "Locked log allowed an ordering write.");
+                    Check(store.History.Count == count && ScopeOrder(store, "month") == a + "," + b, "Failed sort write changed memory/history.");
+                }
+                Check(new FileInfo(log).Length == length, "Failed sort write changed existing log bytes.");
+                store.Move(b, a, false, Nov);
+                Check(store.History.Count == count + 1 && ScopeOrder(store, "month") == b + "," + a, "Sort retry after failure did not commit.");
+            }
+            using (TodoStore store = new TodoStore(dir))
+                Check(store.Tasks.Where(t => t.Scope == "month").Select(t => t.Title).SequenceEqual(new[] { "B", "A" }), "Failed sort/retry did not replay correctly.");
+        }
+
+        private static void OrderingCorruption()
+        {
+            foreach (string mutation in new[] { "missing", "deleted", "scope", "direction", "self", "non-sort" })
+            {
+                string dir = NewDirectory(), a, b, invalid;
+                using (TodoStore store = new TodoStore(dir))
+                {
+                    a = store.Add("month", "A", Nov).Id; b = store.Add("month", "B", Nov).Id;
+                    invalid = store.Add(mutation == "scope" ? "year" : "month", "无效目标", Nov).Id;
+                    if (mutation == "deleted") store.Delete(invalid, Nov);
+                    store.Move(b, a, false, Nov);
+                }
+                string log = Compat.Combine(dir, "logs", "month", "2026-11.log");
+                string[] lines = File.ReadAllLines(log, Encoding.UTF8); int last = lines.Length - 1;
+                if (mutation == "direction") lines[last] = lines[last].Replace(",\"After\":false", "");
+                else if (mutation == "non-sort") lines[last] = lines[last].Replace("\"Action\":\"排序\"", "\"Action\":\"修改\"");
+                else
+                {
+                    string target = mutation == "self" ? b : mutation == "missing" ? "ffffffffffffffffffffffffffffffff" : invalid;
+                    lines[last] = lines[last].Replace("\"TargetId\":\"" + a + "\"", "\"TargetId\":\"" + target + "\"");
+                }
+                string broken = String.Join("\n", lines) + "\n";
+                File.WriteAllText(log, broken, new UTF8Encoding(false));
+                Throws(delegate { using (TodoStore store = new TodoStore(dir)) { } }, "Corrupt sort was accepted: " + mutation);
+                Check(File.ReadAllText(log, Encoding.UTF8) == broken, "Corrupt sorting log was rewritten: " + mutation);
             }
         }
 

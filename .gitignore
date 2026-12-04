@@ -1,0 +1,16 @@
+# Local build and test output
+/src/out/
+/src/test-output/
+*.pdb
+*.tmp
+*.bak
+
+# Release archives are distributed through GitHub Releases
+/releases/
+
+# Runtime data belongs in LocalAppData, never in the repository
+settings.json
+settings.json.bak
+store.lock
+logs/
+backups/

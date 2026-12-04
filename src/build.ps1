@@ -73,10 +73,10 @@ $references = @(
 )
 $outputPath = [System.IO.Path]::GetFullPath($OutputDirectory)
 [System.IO.Directory]::CreateDirectory($outputPath) | Out-Null
-$sourceNames = @('Compat.cs','Core.cs','Platform.cs','PinnedOverlay.cs','PinnedPaging.cs','MainWindow.cs','Program.cs')
+$sourceNames = @('Compat.cs','Core.cs','Platform.cs','PinnedOverlay.cs','PinnedPaging.cs','EdgeResizer.cs','PersistentColorDialog.cs','BackgroundImages.cs','MainWindow.cs','Program.cs')
 $exeName = 'DeskTodo.exe'
 $targetType = 'winexe'
-if ($Target -eq 'Tests') { $sourceNames = @('Compat.cs','Core.cs','Platform.cs','SettingsTests.cs','PinnedPaging.cs','PinnedPagingTests.cs','Tests.cs'); $exeName = 'CoreTests.exe'; $targetType = 'exe' }
+if ($Target -eq 'Tests') { $sourceNames = @('Compat.cs','Core.cs','Platform.cs','SettingsTests.cs','PinnedPaging.cs','PinnedPagingTests.cs','EdgeResizer.cs','EdgeResizerTests.cs','BackgroundImages.cs','BackgroundImagesTests.cs','Tests.cs'); $exeName = 'CoreTests.exe'; $targetType = 'exe' }
 $sources = $sourceNames | ForEach-Object { Join-Path $sourceDirectory $_ }
 foreach ($source in $sources) { if (-not (Test-Path -LiteralPath $source)) { throw "Missing source: $source" } }
 $arguments = @(

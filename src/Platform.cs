@@ -17,6 +17,9 @@ namespace DeskTodo
         public const double MinFontSize = 10, MaxFontSize = 20;
         public const double MinBackgroundOpacity = 0.10, MaxBackgroundOpacity = 1;
         public const int MinPageSeconds = 3, MaxPageSeconds = 60;
+        public const string DefaultBackgroundColor = "#F7FAF4";
+        public const string DefaultFontColor = "#23332E";
+        public const double DefaultImageOpacity = 0.35;
 
         [DataMember(Order = 1)] public bool AutoRotate = true;
         [DataMember(Order = 2)] public int RotationSeconds = 8;
@@ -33,6 +36,13 @@ namespace DeskTodo
         [DataMember(Order = 13)] public double WindowWidth = 400;
         [DataMember(Order = 14)] public bool AutoPage = true;
         [DataMember(Order = 15)] public int PageSeconds = 6;
+        [DataMember(Order = 16)] public string BackgroundColor = DefaultBackgroundColor;
+        [DataMember(Order = 17)] public string FontColor = DefaultFontColor;
+        // COLORREF uses 0x00BBGGRR, exactly as Windows ColorDialog.CustomColors.
+        [DataMember(Order = 18)] public int[] CustomColors = CreateDefaultCustomColors();
+        [DataMember(Order = 19)] public string BackgroundImage = "";
+        [DataMember(Order = 20)] public double ImageOpacity = DefaultImageOpacity;
+        [DataMember(Order = 21)] public string ImageLayout = "fill";
 
         // JSON null means the user has not positioned the window yet.
         [DataMember(Name = "Left", Order = 9)]
@@ -67,6 +77,42 @@ namespace DeskTodo
             WindowWidth = 400;
             AutoPage = true;
             PageSeconds = 6;
+            BackgroundColor = DefaultBackgroundColor;
+            FontColor = DefaultFontColor;
+            CustomColors = CreateDefaultCustomColors();
+            BackgroundImage = "";
+            ImageOpacity = DefaultImageOpacity;
+            ImageLayout = "fill";
+        }
+
+        public static int[] CreateDefaultCustomColors()
+        {
+            var colors = new int[16];
+            for (int i = 0; i < colors.Length; i++) colors[i] = 0xFFFFFF;
+            return colors;
+        }
+
+        internal static bool IsValidBackgroundImageName(string value)
+        {
+            if (value == "") return true;
+            if (value == null || value.Length != 71 || !value.StartsWith("bg-", StringComparison.Ordinal) || !value.EndsWith(".png", StringComparison.Ordinal)) return false;
+            for (int i = 3; i < 67; i++)
+            {
+                char c = value[i];
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+            }
+            return true;
+        }
+
+        internal static bool IsValidColor(string value)
+        {
+            if (value == null || value.Length != 7 || value[0] != '#') return false;
+            for (int i = 1; i < value.Length; i++)
+            {
+                char c = value[i];
+                if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f'))) return false;
+            }
+            return true;
         }
 
         internal static bool IsFinite(double value)
@@ -77,6 +123,46 @@ namespace DeskTodo
         internal bool Normalize()
         {
             bool changed = false;
+            if (CustomColors == null || CustomColors.Length != 16)
+            {
+                int[] colors = CreateDefaultCustomColors();
+                if (CustomColors != null) Array.Copy(CustomColors, colors, Math.Min(CustomColors.Length, colors.Length));
+                CustomColors = colors;
+                changed = true;
+            }
+            for (int i = 0; i < CustomColors.Length; i++)
+            {
+                if (CustomColors[i] < 0 || CustomColors[i] > 0xFFFFFF)
+                {
+                    CustomColors[i] = 0xFFFFFF;
+                    changed = true;
+                }
+            }
+            if (!IsValidBackgroundImageName(BackgroundImage))
+            {
+                BackgroundImage = "";
+                changed = true;
+            }
+            if (!IsFinite(ImageOpacity) || ImageOpacity < 0 || ImageOpacity > 1)
+            {
+                ImageOpacity = DefaultImageOpacity;
+                changed = true;
+            }
+            if (ImageLayout != "fill" && ImageLayout != "fit" && ImageLayout != "stretch")
+            {
+                ImageLayout = "fill";
+                changed = true;
+            }
+            if (!IsValidColor(BackgroundColor))
+            {
+                BackgroundColor = DefaultBackgroundColor;
+                changed = true;
+            }
+            if (!IsValidColor(FontColor))
+            {
+                FontColor = DefaultFontColor;
+                changed = true;
+            }
             if (RotationSeconds < 3 || RotationSeconds > 3600)
             {
                 RotationSeconds = 8;
