@@ -1,6 +1,6 @@
-﻿从源码生成 EXE
+﻿待办助手 2.0 · 从源码生成 EXE
 
-1. 完整解压源码包。
+1. 解压 TodoAssistant-2.0-source.zip。若从仓库或 GitHub 自动源码包构建，先进入 src 目录。
 2. 双击 build.cmd，看到“Build succeeded”即完成。
 3. 打开 out 文件夹，取出 DeskTodo.exe 和 DeskTodo.exe.config。
 4. 把这两个文件放在同一个文件夹即可运行，也可以将文件夹压成ZIP发给朋友。
@@ -17,7 +17,7 @@
 输出到指定目录
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -OutputDirectory "D:\TodoBuild"
 
-运行检查（测试机需同时具备3.5和4.x）
+运行检查（测试机需同时具备 .NET Framework 3.5 和 4.5 或更高的 4.x，建议 Windows PowerShell 5.1）
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\test.ps1
 检查使用独立数据，不修改自启动；结果在 test-output。
 

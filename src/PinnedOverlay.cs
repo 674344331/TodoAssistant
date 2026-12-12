@@ -30,7 +30,7 @@ namespace DeskTodo
         HwndSource ownerSource, overlaySource;
         IntPtr ownerHandle;
         int originalFlags;
-        bool active, disposed, syncing, changingStyles;
+        bool active, disposed, syncing, changingStyles, dockAnimating;
         PinWheelCapture wheelCapture;
         int wheelSession;
 
@@ -50,6 +50,13 @@ namespace DeskTodo
         }
 
         public bool IsActive { get { return active; } }
+        // The anchor's PointToScreen follows the temporary slide transform.
+        // Suppress the separate clickable HWND until the final position settles.
+        internal void SetDockAnimating(bool value)
+        {
+            if (disposed || dockAnimating == value) return;
+            dockAnimating = value; Sync();
+        }
         // Raw signed wheel delta; callers can accumulate high-resolution input.
         // Delivered on the owner's UI thread, including on Windows 7 where an
         // unfocused/no-activate pin does not receive ordinary WM_MOUSEWHEEL.
@@ -87,23 +94,28 @@ namespace DeskTodo
                 Mouse.Capture(null);
                 ApplyOwnerStyles(true);
                 Sync();
-                int session = ++wheelSession;
-                wheelCapture = new PinWheelCapture(OverlayHandle, delegate(int delta)
-                {
-                    if (owner.Dispatcher.HasShutdownStarted || owner.Dispatcher.HasShutdownFinished) return;
-                    owner.Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(delegate
-                    {
-                        if (!active || disposed || wheelSession != session || overlay == null || !overlay.IsVisible || !owner.IsVisible) return;
-                        var handler = Wheel;
-                        if (handler != null) handler(delta);
-                    }));
-                });
             }
             catch
             {
                 Exit();
                 throw;
             }
+        }
+
+        void StartWheelCapture()
+        {
+            if (wheelCapture != null) return;
+            int session = ++wheelSession;
+            wheelCapture = new PinWheelCapture(OverlayHandle, delegate(int delta)
+            {
+                if (owner.Dispatcher.HasShutdownStarted || owner.Dispatcher.HasShutdownFinished) return;
+                owner.Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(delegate
+                {
+                    if (!active || disposed || dockAnimating || wheelSession != session || overlay == null || !overlay.IsVisible || !owner.IsVisible) return;
+                    var handler = Wheel;
+                    if (handler != null) handler(delta);
+                }));
+            });
         }
 
         Window CreateOverlay(Brush foreground, Brush background)
@@ -127,7 +139,7 @@ namespace DeskTodo
             presenter.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
             border.AppendChild(presenter); template.VisualTree = border; pin.Template = template;
             System.Windows.Automation.AutomationProperties.SetName(pin, "取消固定，恢复编辑");
-            pin.Click += delegate { if (active) restore(); };
+            pin.Click += delegate { if (active && !dockAnimating && owner.IsVisible && overlay != null && overlay.IsVisible) restore(); };
             var backing = new Border { Background = new SolidColorBrush(Color.FromArgb(1, 255, 255, 255)), Child = pin };
             var window = new Window
             {
@@ -153,7 +165,7 @@ namespace DeskTodo
             syncing = true;
             try
             {
-                if (!owner.IsVisible || owner.WindowState == WindowState.Minimized || anchor == null || !anchor.IsVisible)
+                if (dockAnimating || !owner.IsVisible || owner.WindowState == WindowState.Minimized || anchor == null || !anchor.IsVisible)
                 {
                     if (overlay.IsVisible) overlay.Hide();
                     return;
@@ -176,6 +188,9 @@ namespace DeskTodo
                 if (!SetWindowPos(OverlayHandle, IntPtr.Zero, x, y, width, height, NoActivate | NoZOrder))
                     throw new Win32Exception(Marshal.GetLastWin32Error());
                 ApplyOwnerStyles(true);
+                // A pin entered during an animation has no native handle until
+                // its first visible Sync. Never register a wheel hook for HWND 0.
+                StartWheelCapture();
             }
             finally { syncing = false; }
         }
@@ -378,6 +393,56 @@ namespace DeskTodo
             [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] static extern bool IsWindowVisible(IntPtr window);
             [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] static extern bool GetWindowRect(IntPtr window, out NativeRect rect);
             [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(NativePoint point);
+        }
+
+        // Off-screen, isolated integration check: a separately clickable pin
+        // must never follow an in-flight transform or outlive a tray hide.
+        internal static void RunDockMotionSmoke()
+        {
+            var anchor = new Border { Width = 30, Height = 30, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top };
+            var root = new Grid(); root.Children.Add(anchor);
+            var window = new Window { Content = root, Width = 320, Height = 250, Left = -10000, Top = -10000,
+                WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, AllowsTransparency = true, Background = Brushes.Transparent,
+                ShowActivated = false, ShowInTaskbar = false, Opacity = 0 };
+            try
+            {
+                window.Show(); window.UpdateLayout();
+                int restores = 0;
+                using (var pin = new PinnedOverlay(window, delegate { restores++; }))
+                using (var dock = new EdgeDock(window, new DockOptions { Enabled = true }, delegate { return false; }, pin.Sync))
+                {
+                    dock.MotionChanged = pin.SetDockAnimating;
+                    pin.Enter(anchor, Brushes.Black, Brushes.Transparent);
+                    IntPtr firstHandle = pin.OverlayHandle;
+                    Action<string> verifyPosition = delegate(string step)
+                    {
+                        if (!pin.IsOwnerClickThrough || !pin.IsWheelCaptureActive || !pin.overlay.IsVisible ||
+                            (pin.overlay.PointToScreen(new Point()) - anchor.PointToScreen(new Point())).Length > 1.5)
+                            throw new Exception("Pin " + step + ": clickThrough=" + pin.IsOwnerClickThrough + ", wheel=" + pin.IsWheelCaptureActive
+                                + ", visible=" + pin.overlay.IsVisible + ", anchor=" + anchor.PointToScreen(new Point())
+                                + ", overlay=" + (pin.overlay.IsVisible ? pin.overlay.PointToScreen(new Point()).ToString() : "hidden"));
+                    };
+                    verifyPosition("initial");
+                    dock.BeginSlide(new Vector(-120, 0), true); pin.Sync();
+                    var button = (Button)((Border)pin.overlay.Content).Child;
+                    button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    if (restores != 0 || pin.overlay.IsVisible || !pin.IsOwnerClickThrough || !pin.IsWheelCaptureActive)
+                        throw new Exception("Moving content exposed a clickable floating pin or lost its native styles.");
+                    dock.OnDragStarted(); verifyPosition("interrupted");
+                    dock.BeginSlide(new Vector(0, -90), false); dock.HideToTray();
+                    if (pin.overlay.IsVisible || pin.dockAnimating || window.IsVisible) throw new Exception("Tray hide left a moving pin visible.");
+                    dock.Reveal(); verifyPosition("tray reveal");
+                    if (firstHandle != pin.OverlayHandle) throw new Exception("Tray reveal unexpectedly replaced an active pin.");
+                    dock.BeginSlide(new Vector(170, 0), false);
+                    pin.Exit(); pin.Enter(anchor, Brushes.Black, Brushes.Transparent);
+                    if (pin.overlay.IsVisible || pin.IsWheelCaptureActive || !pin.IsOwnerClickThrough)
+                        throw new Exception("Mid-motion pin reconstruction exposed a prematurely interactive overlay.");
+                    dock.OnDragStarted(); verifyPosition("recreated");
+                    ((Button)((Border)pin.overlay.Content).Child).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    if (restores != 1) throw new Exception("The restored pin is not clickable.");
+                }
+            }
+            finally { window.Close(); }
         }
 
         static int ReadStyle(IntPtr handle)

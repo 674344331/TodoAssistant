@@ -1,81 +1,61 @@
-# 待办助手
+# 待办助手 2.0
 
-一款轻量的 Windows 桌面待办工具：透明窗口、日／月／年度任务、图钉穿透展示，以及可自定义的颜色和图片背景。无需登录，任务保存在本机。
+Windows 桌面透明待办清单。今天安排明天的事，在日历里回看完成记录。工作时可以固定清单，让鼠标穿透窗口，也可以把它收到屏幕边缘。无需登录，任务和设置保存在本机。
 
-**当前版本：1.6** · [下载程序](https://github.com/674344331/TodoAssistant/releases/download/1.6/TodoAssistant-1.6-win7-win11.zip) · [下载源码](https://github.com/674344331/TodoAssistant/releases/download/1.6/TodoAssistant-1.6-source.zip) · [版本记录](https://github.com/674344331/TodoAssistant/releases)
+**[下载 Windows 程序](https://github.com/674344331/TodoAssistant/releases/download/2.0/TodoAssistant-2.0-win7-win11.zip)** · [下载源码](https://github.com/674344331/TodoAssistant/releases/download/2.0/TodoAssistant-2.0-source.zip) · [SHA-256 校验值](https://github.com/674344331/TodoAssistant/releases/download/2.0/SHA256SUMS-2.0.txt) · [发行说明](https://github.com/674344331/TodoAssistant/releases/tag/2.0)
+
+## 快速开始
+
+1. 完整解压 `TodoAssistant-2.0-win7-win11.zip`。保留同目录的 `DeskTodo.exe.config`，双击 `DeskTodo.exe`。
+2. 选择「今日」「本月」或「年度」，输入标题并按 Enter 添加。安排未来任务时，先在「今日」底部选择日期。
+3. 勾选完成，再点撤销。双击标题编辑，拖动 `≡` 排序。拖动窗口边框调大小，右键托盘图标可恢复默认配色。
+
+**从 1.6 升级**　先从托盘退出旧版，备份 `%LOCALAPPDATA%\DeskTodo` 整个目录，再启动 2.0。原任务和设置会自动沿用。[回退须知](#数据与回退)
 
 ## 演示
 
-![待办助手功能演示](assets/demo.gif)
+![待办助手 2.0 实际界面演示](assets/demo.gif)
 
-演示使用隔离的示例数据，由实际程序界面生成；图钉模式的点击穿透需在本机体验。
+## 2.0 新功能
 
-| 待办清单 | 固定展示 | 设置 |
-| --- | --- | --- |
-| <img src="assets/preview.png" width="260" alt="待办助手清单" /> | <img src="assets/pinned-preview.png" width="260" alt="图钉固定展示与分页" /> | <img src="assets/settings-preview.png" width="260" alt="配色与背景图片设置" /> |
-
-## 开始使用
-
-1. 从 [Release](https://github.com/674344331/TodoAssistant/releases/latest) 下载 `TodoAssistant-1.6-win7-win11.zip` 并完整解压。
-2. 双击 `DeskTodo.exe`。请保留同目录的 `DeskTodo.exe.config`。
-3. 在“今日／本月／年度”中输入任务，按 Enter 添加；在设置中调整自启动、轮播和外观。
-
-兼容目标为 **Windows 7 原版（不强制 SP1）至 Windows 11，x86/x64**。程序使用已有的 .NET Framework 3.5 或完整 .NET Framework 4.x，无需 WebView2 或浏览器内核。遇到启动问题可运行程序包内的 `EnvironmentCheck.vbs` 检查环境。
-
-已在 Windows 11 上验证 CLR 2 和 CLR 4 两条运行路径；**Windows 7 实机及重启自启动仍待验证**。兼容目标不等于所有系统组合均已实测。
-
-## 常用操作
-
-| 功能 | 用法 |
+| 功能 | 如何使用 |
 | --- | --- |
-| 完成与编辑 | 勾选完成，再点恢复；双击标题编辑。 |
-| 调整顺序 | 拖动任务左侧 `≡`，或右键“上移／下移”；顺序自动保存。 |
-| 日／月／年度 | 日任务保留往期未完成项；月、年任务完成后本期保留删除线，下期恢复未完成。永久删除后不再循环出现，历史保留。 |
-| 窗口大小 | 编辑状态下拖动四边、四角；也可在设置中调整宽高。 |
-| 固定展示 | 点击设置旁的图钉，只保留分类和清单。**仅图钉可点击，其余区域鼠标穿透**；再点图钉恢复编辑。 |
-| 长列表 | 固定展示时自动分页，读完当前分类全部页再切换；图钉上滚轮可手动翻页，并暂停自动展示 10 秒。 |
-| 外观 | 设置背景色、字体颜色、字号、不透明度及 PNG/JPG/BMP 背景图片；图片可选择等比裁剪、完整显示或拉伸。 |
-| 托盘恢复 | 看不清时，右键托盘 →“恢复默认配色”；只重置背景色、字体颜色。也可单独移除背景图片。 |
-| 历史与备份 | 设置中查看历史、打开数据目录或立即备份；往期日任务误勾后可在历史中恢复。 |
+| 日历与计划 | 选中日期后展开日、月、年分组。日计划可筛选未来 7 天、30 天或全部未来，点「更多」可改期。 |
+| 透明清单 | 在「设置 → 外观与背景」调整背景不透明度（10%–100%）。[清单](assets/preview.png)文字保留原色，按钮悬停或输入框聚焦时才显示衬底。支持[深色配色](assets/dark-preview.png)和本地背景图。 |
+| 边缘吸附 | 在「设置 → 边缘吸附」启用左、上或右侧。拖近边缘或越界后松手，移开鼠标收起，悬停或单击边签展开。吸附距离默认 3%，可调 0%–20%。 |
+| 固定与轮播 | 点击图钉进入[固定展示](assets/pinned-preview.png)，清单可穿透点击。长列表自动翻页，在图钉上滚动可手动翻页。分类轮播、翻页间隔和动画可单独调整。 |
+| 定点提醒 | 默认每整点检查今日及逾期的未完成日任务。选「每天指定时刻」可添加多个时间。智能模式在贴边收起时用气泡，其余时间请求系统通知。也可选「桌面气泡」并点击「测试提醒」。 |
 
-窗口最低 260×220，字号最低 10，背景不透明度最低 10%；尺寸随系统缩放并受屏幕工作区限制。每页默认停留 6 秒，可设为 3–60 秒。设置内可收起到托盘，托盘菜单或设置底部可退出程序。
+### 日历如何记录完成情况
 
-### 1.6 更新
+| 日计划与当日办结 | 月计划 | 年计划 |
+| --- | --- | --- |
+| <img src="assets/calendar-day.png" width="290" alt="所选日期的日计划与月年办结记录" /> | <img src="assets/calendar-month.png" width="290" alt="月计划和当月进度" /> | <img src="assets/calendar-year.png" width="290" alt="年计划和跨年切换" /> |
 
-- 修复自定义色板丢失：添加颜色后，即使取消选色框，也会保留色板；取消不会应用当前选色。
-- 托盘新增恢复默认配色，保留自定义色板、图片及其他配置。
-- 支持本地背景图片、显示方式和图片透明度；图片复制到数据目录，不依赖原图位置，也不上传网络。
+- **日计划**到期当天正常显示，次日仍未完成才逾期。补办只在实际完成日计一次，原计划日保留去向。当天完成的事项带删除线，日历星标表示当天的日计划全部完成。
+- **月计划和年计划**可以在当前周期勾选或撤销，下个周期自动重置。可回看往期记录、预览未来周期。永久删除会停止后续循环并保留历史。
 
-## 数据与升级
+<details>
+<summary>查看设置、边缘吸附和定点提醒</summary>
 
-数据位于 `%LOCALAPPDATA%\DeskTodo`：`logs` 保存历史，`settings.json` 保存设置，`assets` 保存背景图片，`backups` 保存备份。
+| 设置分类 | 边缘吸附 | 定点提醒 |
+| --- | --- | --- |
+| <img src="assets/settings-preview.png" width="260" alt="七个设置分类" /> | <img src="assets/dock.png" width="260" alt="吸附距离和收展延迟" /> | <img src="assets/reminders.png" width="260" alt="提醒时段和提醒方式" /> |
 
-升级时先从托盘退出旧程序，再解压新版；原任务和设置继续使用。恢复备份前先退出并保留当前数据副本，完整替换 `logs`，不要合并不同备份的日志；需要恢复外观时同步恢复 `settings.json`、`assets`。
+在「设置 → [关于](assets/about.png)」核对版本号。程序退出后不提醒，电脑休眠期间错过的提醒不补发。
 
-**1.5 起新增排序日志。排序后的数据需要 1.5 或更新版本读取；回退更早版本请使用升级前备份。**
+</details>
 
-## 从源码编译
+## 数据与回退
 
-构建电脑需启用／安装 **.NET Framework 3.5 组件**，并具备 **.NET Framework 4.5 或更高版本的 C# 5 编译器**。无需 Visual Studio、NuGet 或现代 `dotnet` SDK；构建环境要求与运行环境要求不同。
+通过「设置 → 启动与数据」可以立即备份或打开数据目录。`logs` 保存任务日志，`assets` 保存背景图，`settings.json` 保存配置。
 
-双击 `src/build.cmd`，产物位于 `src/out/`。源码 Release 包直接包含源码文件，解压后双击根目录的 `build.cmd`。建议使用较短的解压路径，以兼容旧 .NET 的路径长度限制。
+首次新增日计划（包括今天）或改期并写入新版日志前，程序会自动备份到 `backups\before-scheduling-v2-*`。**1.6 无法读取新版日志**。如需回退，请先退出程序并另存当前数据，再还原升级前的完整备份。备份中不包含之后的改动。
 
-```powershell
-# 在仓库根目录编译
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\build.ps1
+## 兼容与编译
 
-# 在同时具备 .NET 3.5 和 4.x 的测试机上验证
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\src\test.ps1
-```
+兼容目标为 Windows 7 原版至 Windows 11（x86/x64），运行需 .NET Framework 3.5 或完整 4.x。无法启动时可运行 `EnvironmentCheck.vbs`。已在 Windows 11 验证 CLR 2 和 CLR 4，两套环境各通过 28 组核心测试及 WPF 界面测试。旧系统实机、重启自启动及真实系统通知仍待验证。
 
-脚本只为当前进程设置执行策略；测试使用隔离数据，不修改自启动。构建限定 .NET 3.5 API、CLR 2 元数据和 x86，并通过配置优先选择 CLR 2、回退 CLR 4。详见 [编译说明](src/BUILD.txt) 和 [验证记录](src/TEST-RESULTS.txt)。
+编译需 .NET Framework 3.5 组件和 4.5 或更新版本提供的 C# 5 编译器。使用上方源码包时双击根目录的 `build.cmd`，从 GitHub 仓库构建时双击 `src/build.cmd`。程序和配置生成在脚本旁的 `out` 目录。
 
-## 项目目录
-
-```text
-app/       可运行程序及配置
-src/       源码、编译脚本与测试
-assets/    README 截图和演示 GIF
-```
-
-发行压缩包放在 GitHub Releases，临时构建产物、运行数据和本机备份不加入源码提交。
+[编译与测试步骤](src/BUILD.txt) · [测试记录](src/TEST-RESULTS.txt) · [历史版本](https://github.com/674344331/TodoAssistant/releases)

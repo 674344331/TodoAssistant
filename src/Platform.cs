@@ -10,7 +10,7 @@ using Microsoft.Win32;
 namespace DeskTodo
 {
     [DataContract]
-    public sealed class UserSettings
+    public sealed partial class UserSettings
     {
         public const double MinWindowWidth = 260, MaxWindowWidth = 900;
         public const double MinWindowHeight = 220, MaxWindowHeight = 1000;
@@ -62,6 +62,7 @@ namespace DeskTodo
         [OnDeserializing]
         private void InitializeDefaults(StreamingContext context)
         {
+            InitializeFeatureDefaults();
             AutoRotate = true;
             RotationSeconds = 8;
             PauseOnHover = true;
@@ -122,7 +123,7 @@ namespace DeskTodo
 
         internal bool Normalize()
         {
-            bool changed = false;
+            bool changed = NormalizeFeatures();
             if (CustomColors == null || CustomColors.Length != 16)
             {
                 int[] colors = CreateDefaultCustomColors();

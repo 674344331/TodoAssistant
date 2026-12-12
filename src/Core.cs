@@ -15,6 +15,12 @@ namespace DeskTodo
         public string Scope;
         public string Title;
         public string CreatedPeriod;
+        // The original log period stays immutable; only the planned day changes.
+        public string ScheduledDate;
+        // Derived from the effective completion event, never from the clock at
+        // replay time. Today's completed work remains visible regardless of
+        // whether its planned day was yesterday, today or a future date.
+        public string CompletedOn;
         public Dictionary<string, bool> Completion = new Dictionary<string, bool>(StringComparer.Ordinal);
     }
 
@@ -32,6 +38,15 @@ namespace DeskTodo
         // Added for manual ordering. Missing fields in legacy events remain null.
         [DataMember(Order = 8, EmitDefaultValue = false)] public string TargetId;
         [DataMember(Order = 9, EmitDefaultValue = false)] public bool? After;
+        [DataMember(Order = 10, EmitDefaultValue = false)] public string ScheduledDate;
+    }
+
+    public sealed class CalendarCompletion
+    {
+        public string Id, Scope, Period, Title, ScheduledDate;
+        public DateTimeOffset CompletedAt;
+        public long Sequence;
+        public bool IsDeleted;
     }
 
     // LOG files are the source of truth. An operation becomes visible only after
@@ -50,6 +65,7 @@ namespace DeskTodo
         private bool disposed;
         private bool writeFault;
         private string lastBackupCheck = String.Empty;
+        private bool hasSchedulingRecords;
 
         public string DataDirectory { get; private set; }
         public string Warning { get; private set; }
@@ -62,6 +78,36 @@ namespace DeskTodo
         public IList<TodoEvent> History
         {
             get { lock (gate) { EnsureOpen(); return history.Select(CloneEvent).ToList().AsReadOnly(); } }
+        }
+
+        // One effective completion per task/cycle. Deleted tasks retain their
+        // history; undo removes that completion without erasing audit events.
+        public IList<CalendarCompletion> CompletedHistory
+        {
+            get
+            {
+                lock (gate)
+                {
+                    EnsureOpen();
+                    var completed = new Dictionary<string, CalendarCompletion>(StringComparer.Ordinal);
+                    var planned = new Dictionary<string, string>(StringComparer.Ordinal);
+                    foreach (TodoEvent e in history)
+                    {
+                        if (e.Action == "新建") planned[e.Id] = e.Scope == "day" ? (e.ScheduledDate ?? e.Period) : null;
+                        else if (e.Action == "改期") planned[e.Id] = e.ScheduledDate;
+                        string key = e.Id + "/" + e.Period;
+                        if (e.Action == "恢复") completed.Remove(key);
+                        else if (e.Action == "完成") completed[key] = new CalendarCompletion
+                        {
+                            Id = e.Id, Scope = e.Scope, Period = e.Period, Title = e.Title,
+                            ScheduledDate = planned[e.Id], Sequence = e.Sequence,
+                            CompletedAt = DateTimeOffset.Parse(e.Timestamp, CultureInfo.InvariantCulture),
+                            IsDeleted = !byId.ContainsKey(e.Id)
+                        };
+                    }
+                    return completed.Values.OrderByDescending(e => e.Sequence).ToList().AsReadOnly();
+                }
+            }
         }
 
         public TodoStore(string dataDir)
@@ -104,9 +150,19 @@ namespace DeskTodo
             ValidateScope(scope);
             if (item.Scope != scope) return false;
             string current = Period(scope, now);
-            int compared = String.CompareOrdinal(item.CreatedPeriod, current);
-            if (compared > 0) return false;
-            return scope != "day" || compared == 0 || !IsCompleted(item, now);
+            if (scope != "day") return String.CompareOrdinal(item.CreatedPeriod, current) <= 0;
+            // Completion day and planned day serve different purposes. Test
+            // completion first so early/late work done today keeps its checkbox
+            // and strikethrough until the next day.
+            if (IsCompleted(item, now)) return item.CompletedOn == current;
+            return ScheduledDay(item) <= now.Date;
+        }
+
+        public static DateTime ScheduledDay(TodoItem item)
+        {
+            if (item == null) throw new ArgumentNullException("item");
+            if (item.Scope != "day") throw new ArgumentException("只有日待办具有计划日期。", "item");
+            return DateTime.ParseExact(item.ScheduledDate ?? item.CreatedPeriod, "yyyy-MM-dd", CultureInfo.InvariantCulture);
         }
 
         public TodoItem Add(string scope, string title, DateTime now)
@@ -119,6 +175,36 @@ namespace DeskTodo
                 TodoEvent entry = NewEvent("新建", Guid.NewGuid().ToString("N"), scope, Period(scope, now), title, now);
                 Commit(entry);
                 return Clone(byId[entry.Id]);
+            }
+        }
+
+        public TodoItem Add(string scope, string title, DateTime now, DateTime scheduledDate)
+        {
+            if (scope != "day") throw new ArgumentException("只有日待办可以指定计划日期。", "scope");
+            lock (gate)
+            {
+                EnsureWritable();
+                title = ValidateTitle(title);
+                TodoEvent entry = NewEvent("新建", Guid.NewGuid().ToString("N"), scope, Period(scope, now), title, now);
+                entry.Version = 2; entry.ScheduledDate = Period("day", scheduledDate);
+                Commit(entry);
+                return Clone(byId[entry.Id]);
+            }
+        }
+
+        public void Reschedule(string id, DateTime date, DateTime now)
+        {
+            lock (gate)
+            {
+                EnsureWritable();
+                TodoItem item = Find(id);
+                if (item.Scope != "day") throw new InvalidOperationException("只有日待办可以改期。");
+                if (IsCompleted(item, now)) throw new InvalidOperationException("已完成任务请先恢复未完成，再修改计划日期。");
+                string day = Period("day", date);
+                if (day == Period("day", ScheduledDay(item))) return;
+                TodoEvent entry = NewEvent("改期", item.Id, item.Scope, item.CreatedPeriod, item.Title, now);
+                entry.Version = 2; entry.ScheduledDate = day;
+                Commit(entry);
             }
         }
 
@@ -174,12 +260,17 @@ namespace DeskTodo
 
         public void CreateBackup()
         {
+            CreateBackup(String.Empty);
+        }
+
+        private void CreateBackup(string prefix)
+        {
             lock (gate)
             {
                 EnsureOpen();
                 string root = Path.Combine(DataDirectory, "backups");
                 Directory.CreateDirectory(root);
-                string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                string stamp = prefix + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N").Substring(0, 8);
                 string staging = Path.Combine(root, ".creating-" + stamp);
                 string final = Path.Combine(root, stamp);
                 Directory.CreateDirectory(staging);
@@ -225,6 +316,12 @@ namespace DeskTodo
 
         private void Commit(TodoEvent entry)
         {
+            // Refuse the first new-format write if its rollback backup fails.
+            // Ordinary daily backups are best-effort, but format upgrades are not.
+            if (entry.Version == 2 && !hasSchedulingRecords)
+            {
+                CreateBackup("before-scheduling-v2-");
+            }
             byte[] json = Serialize(entry);
             byte[] record = new byte[json.Length + 1];
             Buffer.BlockCopy(json, 0, record, 0, json.Length);
@@ -259,6 +356,7 @@ namespace DeskTodo
             Apply(entry);
             history.Add(entry);
             lastSequence = entry.Sequence;
+            if (entry.Version == 2) hasSchedulingRecords = true;
             TryDailyBackup();
         }
 
@@ -324,6 +422,7 @@ namespace DeskTodo
                 Apply(entry);
                 history.Add(entry);
                 lastSequence = entry.Sequence;
+                if (entry.Version == 2) hasSchedulingRecords = true;
             }
             // Validate all complete records before touching any damaged tail.
             // Save every original file first, so an interruption during repair is recoverable.
@@ -354,7 +453,7 @@ namespace DeskTodo
             if (entry.Action == "新建")
             {
                 if (!knownIds.Add(entry.Id)) throw new InvalidDataException("日志中重复创建同一任务，或尝试恢复已永久删除的任务：" + entry.Id);
-                TodoItem created = new TodoItem { Id = entry.Id, Scope = entry.Scope, Title = entry.Title, CreatedPeriod = entry.Period };
+                TodoItem created = new TodoItem { Id = entry.Id, Scope = entry.Scope, Title = entry.Title, CreatedPeriod = entry.Period, ScheduledDate = entry.Scope == "day" ? (entry.ScheduledDate ?? entry.Period) : null };
                 byId.Add(entry.Id, created);
                 tasks.Add(created);
                 return;
@@ -367,9 +466,18 @@ namespace DeskTodo
                 throw new InvalidDataException("日志中的任务标题与先前状态不一致：" + entry.Id);
             switch (entry.Action)
             {
-                case "完成": item.Completion[entry.Period] = true; break;
-                case "恢复": item.Completion[entry.Period] = false; break;
+                case "完成":
+                    item.Completion[entry.Period] = true;
+                    if (item.Scope == "day") item.CompletedOn = Period("day", DateTimeOffset.Parse(entry.Timestamp, CultureInfo.InvariantCulture).Date);
+                    break;
+                case "恢复":
+                    item.Completion[entry.Period] = false;
+                    if (item.Scope == "day") item.CompletedOn = null;
+                    break;
                 case "修改": item.Title = entry.Title; break;
+                case "改期":
+                    if (item.Scope != "day" || IsCompleted(item, DateTime.MinValue)) throw new InvalidDataException("只有未完成的日待办可以改期。");
+                    item.ScheduledDate = entry.ScheduledDate; break;
                 case "永久删除": tasks.Remove(item); byId.Remove(entry.Id); break;
                 case "排序":
                     TodoItem target;
@@ -389,11 +497,18 @@ namespace DeskTodo
 
         private static void ValidateEvent(TodoEvent entry, string scope, string period)
         {
-            if (entry == null || entry.Version != 1 || entry.Sequence < 1 || !Compat.IsGuidN(entry.Id)
+            if (entry == null || (entry.Version != 1 && entry.Version != 2) || entry.Sequence < 1 || !Compat.IsGuidN(entry.Id)
                 || entry.Scope != scope || entry.Period != period || !Compat.IsRoundtripTimestamp(entry.Timestamp))
                 throw new InvalidDataException("日志记录版本、编号、时间或归档周期无效。");
-            if (entry.Action != "新建" && entry.Action != "完成" && entry.Action != "恢复" && entry.Action != "修改" && entry.Action != "永久删除" && entry.Action != "排序")
+            if (entry.Action != "新建" && entry.Action != "完成" && entry.Action != "恢复" && entry.Action != "修改" && entry.Action != "永久删除" && entry.Action != "排序" && entry.Action != "改期")
                 throw new InvalidDataException("未知的日志操作。");
+            if (entry.Version == 2)
+            {
+                if (entry.Scope != "day" || (entry.Action != "新建" && entry.Action != "改期") || !ValidPeriod("day", entry.ScheduledDate))
+                    throw new InvalidDataException("计划日期日志的类型、操作或日期无效。");
+            }
+            else if (entry.ScheduledDate != null || entry.Action == "改期")
+                throw new InvalidDataException("计划日期必须使用新版日志格式。");
             if (entry.Action == "排序")
             {
                 if (!Compat.IsGuidN(entry.TargetId) || entry.TargetId == entry.Id || !entry.After.HasValue)
@@ -523,12 +638,12 @@ namespace DeskTodo
 
         private static TodoItem Clone(TodoItem item)
         {
-            return new TodoItem { Id = item.Id, Scope = item.Scope, Title = item.Title, CreatedPeriod = item.CreatedPeriod, Completion = new Dictionary<string, bool>(item.Completion, StringComparer.Ordinal) };
+            return new TodoItem { Id = item.Id, Scope = item.Scope, Title = item.Title, CreatedPeriod = item.CreatedPeriod, ScheduledDate = item.ScheduledDate, CompletedOn = item.CompletedOn, Completion = new Dictionary<string, bool>(item.Completion, StringComparer.Ordinal) };
         }
 
         private static TodoEvent CloneEvent(TodoEvent entry)
         {
-            return new TodoEvent { Version = entry.Version, Sequence = entry.Sequence, Timestamp = entry.Timestamp, Action = entry.Action, Id = entry.Id, Scope = entry.Scope, Period = entry.Period, Title = entry.Title, TargetId = entry.TargetId, After = entry.After };
+            return new TodoEvent { Version = entry.Version, Sequence = entry.Sequence, Timestamp = entry.Timestamp, Action = entry.Action, Id = entry.Id, Scope = entry.Scope, Period = entry.Period, Title = entry.Title, TargetId = entry.TargetId, After = entry.After, ScheduledDate = entry.ScheduledDate };
         }
 
         private static InvalidDataException Corrupt(string path, int line, string message, Exception inner)

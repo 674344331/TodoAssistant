@@ -44,6 +44,13 @@ namespace DeskTodo
                 Run("pinned long-list page coverage", PinnedPagingTests.Run);
                 Run("window edge resize geometry", EdgeResizerTests.Run);
                 Run("managed background images", delegate { BackgroundImagesTests.Run(runRoot); });
+                Run("scheduled tasks and calendar history", delegate { SchedulingTests.Run(runRoot); });
+                Run("three-edge docking", EdgeDockTests.Run);
+                Run("reminder schedule and persistent deduplication", delegate { ReminderTests.Run(runRoot); });
+                Run("calendar docking reminder settings", delegate { FeatureSettingsTests.Run(runRoot); });
+                Run("unified calendar and bounded window geometry", CalendarViewTests.Run);
+                Run("calendar monthly and annual period snapshots", delegate { CalendarViewTests.Periods(runRoot); });
+                Run("today completed rows survive reload, sort and undo", delegate { TodayCompletionTests.Run(runRoot); });
                 Console.WriteLine("PASS: " + passed + " independent core scenarios. Data: " + runRoot);
                 return 0;
             }
@@ -164,8 +171,9 @@ namespace DeskTodo
                 store.SetCompleted(t.Id, true, Dec);
                 t = Find(store, t.Id);
                 Check(TodoStore.IsCompleted(t, Dec), "Late completion uses the wrong daily period.");
-                Check(!TodoStore.IsVisible(t, "day", Dec), "Completed old day task remains in current day view.");
-                Check(TodoStore.IsVisible(t, "day", Nov), "Same-day completed task should stay visible.");
+                Check(TodoStore.IsVisible(t, "day", Dec), "Old task completed today disappeared from today's list.");
+                Check(!TodoStore.IsVisible(t, "day", Dec.AddDays(1)), "Yesterday's completed task must move to calendar/history.");
+                Check(!TodoStore.IsVisible(t, "day", Nov), "A later actual completion must not appear as an original-day completion.");
                 Check(store.History.Last().Period == "2026-11-27", "Late daily completion log must retain original task period.");
                 store.SetCompleted(t.Id, false, Dec);
                 Check(TodoStore.IsVisible(Find(store,t.Id), "day", Dec), "Undo did not restore overdue task.");

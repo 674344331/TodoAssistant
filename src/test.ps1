@@ -10,6 +10,30 @@ $buildOutput = Join-Path $outputPath 'build'
 $failures = @()
 $runSummary = @()
 $utf8 = New-Object System.Text.UTF8Encoding($false)
+function Invoke-TestProcess {
+    param([string]$FilePath, [string]$Arguments, [string]$StdoutPath = '', [string]$StderrPath = '')
+    # Own the Process handle explicitly. Start-Process can lose ExitCode when a
+    # fast child exits before PowerShell has attached its asynchronous watcher.
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo.FileName = $FilePath
+    $process.StartInfo.Arguments = $Arguments
+    $process.StartInfo.UseShellExecute = $false
+    $process.StartInfo.CreateNoWindow = $true
+    $process.StartInfo.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
+    $process.StartInfo.RedirectStandardOutput = $true
+    $process.StartInfo.RedirectStandardError = $true
+    try {
+        $null = $process.Start()
+        $outTask = $process.StandardOutput.ReadToEndAsync()
+        $errTask = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(30000)) { $process.Kill(); throw 'Test timed out after 30 seconds.' }
+        $output = $outTask.GetAwaiter().GetResult()
+        $errors = $errTask.GetAwaiter().GetResult()
+        if ($StdoutPath) { [System.IO.File]::WriteAllText($StdoutPath, $output, $utf8) }
+        if ($StderrPath) { [System.IO.File]::WriteAllText($StderrPath, $errors, $utf8) }
+        return $process.ExitCode
+    } finally { $process.Dispose() }
+}
 foreach ($runtime in @('v2.0.50727','v4.0')) {
     $label = 'clr2'
     $expectedPrefix = '2.0.'
@@ -25,21 +49,19 @@ foreach ($runtime in @('v2.0.50727','v4.0')) {
         $testExe = Join-Path $runDirectory 'CoreTests.exe'
         $stdout = Join-Path $runDirectory 'core-stdout.txt'
         $stderr = Join-Path $runDirectory 'core-stderr.txt'
-        $process = Start-Process -FilePath $testExe -ArgumentList ('"' + $runDirectory + '"') -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
-        if (-not $process.WaitForExit(30000)) { $process.Kill(); throw 'Core test timed out. The requested CLR may be unavailable; no runtime was installed by this script.' }
+        $exitCode = Invoke-TestProcess -FilePath $testExe -Arguments ('"' + $runDirectory + '"') -StdoutPath $stdout -StderrPath $stderr
         $output = [System.IO.File]::ReadAllText($stdout)
         Write-Output $output
-        if ($process.ExitCode -ne 0) { throw ('Core tests failed: ' + [System.IO.File]::ReadAllText($stderr)) }
+        if ($exitCode -ne 0) { throw ('Core tests failed: ' + [System.IO.File]::ReadAllText($stderr)) }
         if (-not $output.Contains('Runtime: ' + $expectedPrefix)) { throw "Core tests did not use the requested runtime $runtime." }
         if (-not $output.Contains('ImageRuntimeVersion: v2.0.50727')) { throw 'The executable was not compiled against CLR 2 metadata.' }
         $imagePath = Join-Path $runDirectory 'native-preview.png'
         $dataPath = Join-Path $runDirectory ('smoke-' + [Guid]::NewGuid().ToString('N'))
         $arguments = '--data-dir "' + $dataPath + '" --smoke-test "' + $imagePath + '"'
-        $process = Start-Process -FilePath (Join-Path $runDirectory 'DeskTodo.exe') -ArgumentList $arguments -WindowStyle Hidden -PassThru
-        if (-not $process.WaitForExit(30000)) { $process.Kill(); throw 'UI smoke test timed out.' }
+        $exitCode = Invoke-TestProcess -FilePath (Join-Path $runDirectory 'DeskTodo.exe') -Arguments $arguments
         $smokeResult = [System.IO.File]::ReadAllText($imagePath + '.result.txt')
         Write-Output $smokeResult
-        if ($process.ExitCode -ne 0) { throw 'UI smoke test failed.' }
+        if ($exitCode -ne 0) { throw 'UI smoke test failed.' }
         if (-not $smokeResult.Contains('Runtime: ' + $expectedPrefix)) { throw "WPF smoke test did not prove it used $runtime." }
         $runSummary += "$label PASS: core scenarios and WPF smoke ran on $runtime."
     }

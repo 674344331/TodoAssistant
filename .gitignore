@@ -11,6 +11,8 @@
 # Runtime data belongs in LocalAppData, never in the repository
 settings.json
 settings.json.bak
+reminders-state.json
+reminders-state.json.*
 store.lock
 logs/
 backups/
