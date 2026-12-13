@@ -63,6 +63,7 @@ namespace DeskTodo
 
         void RenderSettings(double offset)
         {
+            if (noticeUntil > 0) Notify("");
             CaptureDraft(); view = "settings"; cancelDockButton = null;
             var outer = new DockPanel();
             var heading = new DockPanel { Margin = new Thickness(2, 0, 2, 7), MinHeight = 30 };
@@ -213,7 +214,8 @@ namespace DeskTodo
                 current.Click += delegate
                 {
                     if (left.IsChecked != true && top.IsChecked != true && right.IsChecked != true)
-                    { current.IsChecked = true; Notify("请至少选择一侧。"); return; }
+                    { current.IsChecked = true; NotifyBriefly("请至少选择一侧。"); return; }
+                    if (noticeUntil > 0) Notify("");
                     settings.DockLeft = left.IsChecked == true; settings.DockTop = top.IsChecked == true;
                     settings.DockRight = right.IsChecked == true; ApplyDockPreferences();
                 };
@@ -261,8 +263,10 @@ namespace DeskTodo
             {
                 int seconds;
                 if (!Int32.TryParse(interval.Text, out seconds) || seconds < 3 || seconds > 3600)
-                { Notify("请输入 3–3600 之间的整数秒数。"); interval.SelectAll(); interval.Focus(); return; }
-                settings.RotationSeconds = seconds; ResetRotation(); QueueSave(); NotifyBriefly("轮播间隔已更新");
+                { NotifyBriefly("请输入 3–3600 之间的整数秒数。"); interval.SelectAll(); interval.Focus(); return; }
+                if (noticeUntil > 0) Notify("");
+                if (settings.RotationSeconds == seconds) return;
+                settings.RotationSeconds = seconds; ResetRotation(); QueueSave(); NotifyBriefly("切换间隔已设为 " + seconds + " 秒");
             };
             var button = Btn("应用", apply); DockPanel.SetDock(button, Dock.Right); row.Children.Add(button);
             row.Children.Add(interval); rotation.Children.Add(row);
@@ -285,15 +289,35 @@ namespace DeskTodo
             SettingsGroup(root, null).Children.Add(startup);
             var data = SettingsGroup(root, "本地数据");
             data.Children.Add(Btn("打开数据目录", delegate { OpenPath(store.DataDirectory); }));
-            data.Children.Add(Btn("立即备份", delegate
+            data.Children.Add(Btn("立即备份", BackupNow));
+            data.Children.Add(Btn("打开备份目录", delegate
             {
-                try { store.CreateBackup(); NotifyBriefly("备份已保存"); } catch (Exception error) { Failure(error); }
+                string folder = Path.Combine(store.DataDirectory, "backups");
+                if (Directory.Exists(folder)) OpenPath(folder);
+                else NotifyBriefly("暂无备份，点“立即备份”创建。");
             }));
             data.Children.Add(Btn("查看当前周期日志", delegate
             {
                 string path = Compat.Combine(store.DataDirectory, "logs", scope, TodoStore.Period(scope, DateTime.Now) + ".log");
-                if (File.Exists(path)) OpenPath(path); else Notify("暂无本期日志。");
+                if (File.Exists(path)) OpenPath(path); else NotifyBriefly("暂无本期日志。");
             }));
+        }
+
+        void BackupNow()
+        {
+            try
+            {
+                // QueueSave is delayed. SaveSettings catches errors, so flush directly
+                // here and never snapshot stale preferences after a failed write.
+                SettingsStore.Save(store.DataDirectory, settings);
+                saveTimer.Stop();
+                store.CreateBackup();
+                NotifyBriefly("备份完成，点“打开备份目录”查看。");
+            }
+            catch (Exception error)
+            {
+                Notify("备份失败，请检查空间和权限后重试。" + error.Message);
+            }
         }
 
         void AboutSettings(StackPanel root)
@@ -393,6 +417,75 @@ namespace DeskTodo
                 settingsPage = "home"; settingsHomeOffset = 0; BuildTasks(); Notify(previousNotice); UpdateLayout();
             }
             if (before != SettingsSnapshot(settings)) throw new Exception("Viewing settings changed saved preferences.");
+            RunManualBackupSmokeTest(imagePath + ".settings.png");
+        }
+
+        void RunManualBackupSmokeTest(string sampleImage)
+        {
+            if (!smoke || !isolated) throw new InvalidOperationException("Backup checks require isolated data.");
+            string root = Path.Combine(store.DataDirectory, "b-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            string snapshots = Path.Combine(root, "backups");
+            string restored = Path.Combine(root, "restore");
+            using (var data = new TodoStore(root))
+            {
+                DateTime now = DateTime.Now;
+                var first = data.Add("month", "核对账单", now);
+                var second = data.Add("month", "整理照片", now);
+                data.Move(second.Id, first.Id, false, now);
+                data.SetCompleted(second.Id, true, now);
+                string image = BackgroundImages.Import(root, sampleImage);
+                var options = new UserSettings { Startup = false, AnimationsEnabled = false, AutoRotate = false,
+                    ReminderEnabled = false, RotationSeconds = 29, BackgroundImage = image };
+                SettingsStore.Save(root, options);
+                var demo = new MainWindow(data, options, true, true) { ShowActivated = false, Opacity = 0 };
+                try
+                {
+                    demo.Show(); demo.ShowSettingsPage("data"); demo.UpdateLayout();
+                    var buttons = FindButtons(demo.content).ToList();
+                    if (!buttons.Any(b => Convert.ToString(b.Content) == "打开备份目录"))
+                        throw new Exception("The backup directory is not reachable from settings.");
+                    var backup = buttons.Single(b => Convert.ToString(b.Content) == "立即备份");
+                    var existing = Directory.GetDirectories(snapshots);
+                    // Fail during the snapshot itself, after its staging folder exists.
+                    string log = Directory.GetFiles(Path.Combine(root, "logs"), "*.log", SearchOption.AllDirectories).First();
+                    using (File.Open(log, FileMode.Open, FileAccess.Read, FileShare.None))
+                        backup.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    if (!demo.noticeLabel.Text.StartsWith("备份失败") || !existing.OrderBy(s => s).SequenceEqual(Directory.GetDirectories(snapshots).OrderBy(s => s)))
+                        throw new Exception("A partial backup was published or left a staging directory.");
+                    options.RotationSeconds = 37; demo.QueueSave();
+                    // A blocked settings write must not create a snapshot of the old file.
+                    using (File.Open(Path.Combine(root, "settings.json"), FileMode.Open, FileAccess.Read, FileShare.None))
+                        backup.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    if (!demo.noticeLabel.Text.StartsWith("备份失败") || Directory.GetDirectories(snapshots).Except(existing).Any())
+                        throw new Exception("A failed settings flush was reported as a successful backup.");
+
+                    if (!demo.saveTimer.IsEnabled) throw new Exception("Delayed save was lost after backup failed.");
+                    backup.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    if (demo.saveTimer.IsEnabled || !demo.noticeLabel.Text.StartsWith("备份完成"))
+                        throw new Exception("Retrying an immediate backup did not flush settings.");
+                    string snapshot = Directory.GetDirectories(snapshots).Except(existing).Single();
+                    data.Rename(first.Id, "备份后改名", now);
+                    data.SetCompleted(second.Id, false, now);
+                    options.RotationSeconds = 43; options.BackgroundImage = ""; SettingsStore.Save(root, options);
+                    foreach (string file in Directory.GetFiles(snapshot, "*", SearchOption.AllDirectories))
+                    {
+                        string target = Path.Combine(restored, file.Substring(snapshot.Length + 1));
+                        Directory.CreateDirectory(Path.GetDirectoryName(target));
+                        File.Copy(file, target);
+                    }
+                    var saved = SettingsStore.Load(restored);
+                    if (saved.RotationSeconds != 37 || saved.BackgroundImage != image || BackgroundImages.Load(restored, image) == null)
+                        throw new Exception("Restoring a manual backup lost the latest settings or image.");
+                    using (var copy = new TodoStore(restored))
+                    {
+                        var items = copy.Tasks;
+                        if (items.Count != 2 || items[0].Id != second.Id || !TodoStore.IsCompleted(items[0], now)
+                            || items[1].Id != first.Id || items[1].Title != first.Title)
+                            throw new Exception("Restored task order, titles or completion differ from the snapshot.");
+                    }
+                }
+                finally { demo.Cleanup(); demo.Close(); }
+            }
         }
     }
 }

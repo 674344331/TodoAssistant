@@ -271,20 +271,40 @@ namespace DeskTodo
                 string root = Path.Combine(DataDirectory, "backups");
                 Directory.CreateDirectory(root);
                 string stamp = prefix + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N").Substring(0, 8);
-                string staging = Path.Combine(root, ".creating-" + stamp);
+                // The final name contains a date and sometimes a migration prefix.
+                // Do not extend it further for temporary copies on legacy Windows.
+                string staging = Path.GetFullPath(Path.Combine(root, ".creating-" + Guid.NewGuid().ToString("N").Substring(0, 16)));
                 string final = Path.Combine(root, stamp);
+                if (Directory.Exists(staging)) throw new IOException("无法创建备份临时目录，请重试。");
                 Directory.CreateDirectory(staging);
-                string logsRoot = Path.Combine(DataDirectory, "logs");
-                if (Directory.Exists(logsRoot)) CopyTree(logsRoot, Path.Combine(staging, "logs"));
-                string assets = Path.Combine(DataDirectory, "assets");
-                if (Directory.Exists(assets)) CopyTree(assets, Path.Combine(staging, "assets"));
-                string settings = Path.Combine(DataDirectory, "settings.json");
-                if (File.Exists(settings)) File.Copy(settings, Path.Combine(staging, "settings.json"));
-                string info = "待办助手数据备份\r\n时间：" + DateTimeOffset.Now.ToString("o", CultureInfo.InvariantCulture)
-                    + "\r\n最后日志序号：" + lastSequence.ToString(CultureInfo.InvariantCulture)
-                    + "\r\n恢复前请退出程序，保留原数据副本，再将本备份中的 logs 整个替换到数据目录。请勿合并不同备份的日志。\r\n恢复配色与背景图片时，同时恢复 settings.json 和 assets。\r\n";
-                WriteDurableFile(Path.Combine(staging, "backup-info.txt"), Utf8.GetBytes(info));
-                Directory.Move(staging, final);
+                try
+                {
+                    string logsRoot = Path.Combine(DataDirectory, "logs");
+                    if (Directory.Exists(logsRoot)) CopyTree(logsRoot, Path.Combine(staging, "logs"));
+                    string assets = Path.Combine(DataDirectory, "assets");
+                    if (Directory.Exists(assets)) CopyTree(assets, Path.Combine(staging, "assets"));
+                    string settings = Path.Combine(DataDirectory, "settings.json");
+                    if (File.Exists(settings)) File.Copy(settings, Path.Combine(staging, "settings.json"));
+                    string info = "待办助手数据备份\r\n时间：" + DateTimeOffset.Now.ToString("o", CultureInfo.InvariantCulture)
+                        + "\r\n最后日志序号：" + lastSequence.ToString(CultureInfo.InvariantCulture)
+                        + "\r\n恢复前请退出程序，保留原数据副本，再将本备份中的 logs 整个替换到数据目录。请勿合并不同备份的日志。\r\n恢复配色与背景图片时，同时恢复 settings.json 和 assets。\r\n";
+                    WriteDurableFile(Path.Combine(staging, "backup-info.txt"), Utf8.GetBytes(info));
+                    Directory.Move(staging, final);
+                }
+                catch
+                {
+                    // Only remove this call's unfinished copy. A cleanup failure must
+                    // not replace the original write error or disturb old backups.
+                    try
+                    {
+                        if (String.Equals(Path.GetDirectoryName(staging), Path.GetFullPath(root), StringComparison.OrdinalIgnoreCase)
+                            && (File.GetAttributes(staging) & FileAttributes.ReparsePoint) == 0)
+                            Directory.Delete(staging, true);
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                    throw;
+                }
             }
         }
 

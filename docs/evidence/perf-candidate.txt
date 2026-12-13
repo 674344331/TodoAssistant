@@ -1,0 +1,7 @@
+load and display ms: 542, items 300, events 3000
+5 loops managed MB: 9.0
+10 loops managed MB: 9.0
+15 loops managed MB: 9.0
+20 loops managed MB: 9.0
+median ms toggle=1, round trip=212.5 ; initial managed MB 8.6
+reopen 300 rows | 3020 events

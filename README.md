@@ -1,16 +1,21 @@
-# 待办助手 2.0
+# 待办助手
 
 Windows 桌面透明待办清单。今天安排明天的事，在日历里回看完成记录。工作时可以固定清单，让鼠标穿透窗口，也可以把它收到屏幕边缘。无需登录，任务和设置保存在本机。
 
-**[下载 Windows 程序](https://github.com/674344331/TodoAssistant/releases/download/2.0/TodoAssistant-2.0-win7-win11.zip)** · [下载源码](https://github.com/674344331/TodoAssistant/releases/download/2.0/TodoAssistant-2.0-source.zip) · [SHA-256 校验值](https://github.com/674344331/TodoAssistant/releases/download/2.0/SHA256SUMS-2.0.txt) · [发行说明](https://github.com/674344331/TodoAssistant/releases/tag/2.0)
+| 版本 | 下载 | 更多 |
+| --- | --- | --- |
+| **[2.0 正式版](https://github.com/674344331/TodoAssistant/releases/tag/2.0)** | [Windows 程序](https://github.com/674344331/TodoAssistant/releases/download/2.0/TodoAssistant-2.0-win7-win11.zip) · [源码](https://github.com/674344331/TodoAssistant/releases/download/2.0/TodoAssistant-2.0-source.zip) | [SHA-256](https://github.com/674344331/TodoAssistant/releases/download/2.0/SHA256SUMS-2.0.txt) |
+| **[2.0.1 预发布版](https://github.com/674344331/TodoAssistant/releases/tag/2.0.1)** | [Windows 试用包](https://github.com/674344331/TodoAssistant/releases/download/2.0.1/TodoAssistant-2.0.1-win7-win11.zip) · [源码](https://github.com/674344331/TodoAssistant/releases/download/2.0.1/TodoAssistant-2.0.1-source.zip) | [测试资料](https://github.com/674344331/TodoAssistant/releases/download/2.0.1/TodoAssistant-2.0.1-QA.zip) · [SHA-256](https://github.com/674344331/TodoAssistant/releases/download/2.0.1/SHA256SUMS-2.0.1.txt) |
+
+**2.0.1 试用说明**　主清单添加未来任务后回到今天，日历保留选中日期。解除固定后恢复原分类和阅读位置。勾选长列表更流畅，「立即备份」会先保存当前设置。旧系统和多屏环境仍待实测，详见 [68 项验收清单](docs/QA-2.0.md)和[评审报告](docs/QA-2.0.1-results.md)。
 
 ## 快速开始
 
-1. 完整解压 `TodoAssistant-2.0-win7-win11.zip`。保留同目录的 `DeskTodo.exe.config`，双击 `DeskTodo.exe`。
+1. 完整解压所选版本的 Windows 程序包。保留同目录的 `DeskTodo.exe.config`，双击 `DeskTodo.exe`。
 2. 选择「今日」「本月」或「年度」，输入标题并按 Enter 添加。安排未来任务时，先在「今日」底部选择日期。
 3. 勾选完成，再点撤销。双击标题编辑，拖动 `≡` 排序。拖动窗口边框调大小，右键托盘图标可恢复默认配色。
 
-**从 1.6 升级**　先从托盘退出旧版，备份 `%LOCALAPPDATA%\DeskTodo` 整个目录，再启动 2.0。原任务和设置会自动沿用。[回退须知](#数据与回退)
+**升级或试用前**　先从托盘退出旧版，备份 `%LOCALAPPDATA%\DeskTodo` 整个目录，再启动新版。原任务和设置会自动沿用。[回退须知](#数据与回退)
 
 ## 演示
 

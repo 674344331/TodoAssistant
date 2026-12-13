@@ -1,0 +1,13 @@
+Root 隔离 v4.0 4e1c55
+CLR=4.0.30319.42000 x32 DeskTodo=1.6.0.0
+CLR=4.0.30319.42000 x32 DeskTodo=2.0.1.0
+G02 add blocked=IOException PASS bytes and memory unchanged, clean reload, retry once, verified reload
+G02 done blocked=IOException PASS bytes and memory unchanged, clean reload, retry once, verified reload
+G02 reschedule blocked=IOException PASS bytes and memory unchanged, clean reload, retry once, verified reload
+G02 move blocked=IOException PASS bytes and memory unchanged, clean reload, retry once, verified reload
+G02 delete blocked=IOException PASS bytes and memory unchanged, clean reload, retry once, verified reload
+G04 create blocked=IOException PASS matched 1.6, blocked safely, reloaded, one v2 write, one byte-identical log backup, incomplete staging directories=0
+G04 reschedule blocked=IOException PASS matched 1.6, blocked safely, reloaded, one v2 write, one byte-identical log backup, incomplete staging directories=0
+CLR=4.0.30319.42000 x32 DeskTodo=1.6.0.0
+G04 create PASS old binary reads restored log snapshot, same titles, order, IDs, history and completions
+G04 reschedule PASS old binary reads restored log snapshot, same titles, order, IDs, history and completions

@@ -1,0 +1,12 @@
+A01/A05: empty input name=, width=328, height=33
+B01: blank saved=0, feedback=
+B04: date after save=日期：明天, list offset before=112, after=928.81
+H01: second item planned for today=False
+A03: viewport 221x27.4066666666667, input h=41.3966666666667
+F06: notice upon return from dock settings=请至少选择一侧。
+H07: 200 items render=255ms
+H07: complete elapsed=280ms scroll=7859.31333333333->7859.31333333333, rows=200
+B10: history page index=1
+B07: events from detached row=1
+G05: latest setting=37; manual backup contains=29
+G06: reload 232 rows | 234 events

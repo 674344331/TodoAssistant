@@ -1,0 +1,2 @@
+clr2 PASS: core scenarios and WPF smoke ran on v2.0.50727.
+clr4 PASS: core scenarios and WPF smoke ran on v4.0.

@@ -1,6 +1,6 @@
-﻿待办助手 2.0 · 从源码生成 EXE
+﻿待办助手 2.0.1 · 从源码生成 EXE
 
-1. 解压 TodoAssistant-2.0-source.zip。若从仓库或 GitHub 自动源码包构建，先进入 src 目录。
+1. 解压 TodoAssistant-2.0.1-source.zip。若从仓库或 GitHub 自动源码包构建，先进入 src 目录。
 2. 双击 build.cmd，看到“Build succeeded”即完成。
 3. 打开 out 文件夹，取出 DeskTodo.exe 和 DeskTodo.exe.config。
 4. 把这两个文件放在同一个文件夹即可运行，也可以将文件夹压成ZIP发给朋友。

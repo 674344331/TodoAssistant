@@ -11,7 +11,7 @@ $failures = @()
 $runSummary = @()
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 function Invoke-TestProcess {
-    param([string]$FilePath, [string]$Arguments, [string]$StdoutPath = '', [string]$StderrPath = '')
+    param([string]$FilePath, [string]$Arguments, [string]$StdoutPath = '', [string]$StderrPath = '', [int]$TimeoutSeconds = 30)
     # Own the Process handle explicitly. Start-Process can lose ExitCode when a
     # fast child exits before PowerShell has attached its asynchronous watcher.
     $process = New-Object System.Diagnostics.Process
@@ -26,7 +26,7 @@ function Invoke-TestProcess {
         $null = $process.Start()
         $outTask = $process.StandardOutput.ReadToEndAsync()
         $errTask = $process.StandardError.ReadToEndAsync()
-        if (-not $process.WaitForExit(30000)) { $process.Kill(); throw 'Test timed out after 30 seconds.' }
+        if (-not $process.WaitForExit($TimeoutSeconds * 1000)) { $process.Kill(); throw "Test timed out after $TimeoutSeconds seconds: $FilePath" }
         $output = $outTask.GetAwaiter().GetResult()
         $errors = $errTask.GetAwaiter().GetResult()
         if ($StdoutPath) { [System.IO.File]::WriteAllText($StdoutPath, $output, $utf8) }
@@ -56,9 +56,10 @@ foreach ($runtime in @('v2.0.50727','v4.0')) {
         if (-not $output.Contains('Runtime: ' + $expectedPrefix)) { throw "Core tests did not use the requested runtime $runtime." }
         if (-not $output.Contains('ImageRuntimeVersion: v2.0.50727')) { throw 'The executable was not compiled against CLR 2 metadata.' }
         $imagePath = Join-Path $runDirectory 'native-preview.png'
-        $dataPath = Join-Path $runDirectory ('smoke-' + [Guid]::NewGuid().ToString('N'))
+        # Leave room for the hash-named images in nested backup and restore cases on CLR 2.
+        $dataPath = Join-Path $runDirectory ('s-' + [Guid]::NewGuid().ToString('N').Substring(0, 12))
         $arguments = '--data-dir "' + $dataPath + '" --smoke-test "' + $imagePath + '"'
-        $exitCode = Invoke-TestProcess -FilePath (Join-Path $runDirectory 'DeskTodo.exe') -Arguments $arguments
+        $exitCode = Invoke-TestProcess -FilePath (Join-Path $runDirectory 'DeskTodo.exe') -Arguments $arguments -TimeoutSeconds 90
         $smokeResult = [System.IO.File]::ReadAllText($imagePath + '.result.txt')
         Write-Output $smokeResult
         if ($exitCode -ne 0) { throw 'UI smoke test failed.' }

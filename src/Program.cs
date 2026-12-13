@@ -8,8 +8,8 @@ using System.Windows.Threading;
 using System.Reflection;
 
 [assembly: AssemblyTitle("待办助手")]
-[assembly: AssemblyVersion("2.0.0.0")]
-[assembly: AssemblyInformationalVersion("2.0")]
+[assembly: AssemblyVersion("2.0.1.0")]
+[assembly: AssemblyInformationalVersion("2.0.1")]
 // Compiled against .NET 3.5 reference assemblies; runtime selected by .exe.config.
 namespace DeskTodo
 {
@@ -43,12 +43,21 @@ namespace DeskTodo
                         var settings = SettingsStore.Load(dataDir);
                         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
                         var window = new MainWindow(store, settings, isolated, smoke != null);
+                        // Prepare the peer on the UI thread before any WM_GETOBJECT
+                        // request can re-enter legacy WPF during the first layout.
+                        System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(window);
                         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
                         timer.Tick += delegate { if (wake.WaitOne(0)) window.Reveal(); };
                         timer.Start();
                         app.DispatcherUnhandledException += delegate(object sender, DispatcherUnhandledExceptionEventArgs e)
                         {
                             e.Handled = true;
+                            if (smoke != null)
+                            {
+                                File.WriteAllText(smoke + ".result.txt", e.Exception.ToString(), Encoding.UTF8);
+                                app.Shutdown(1);
+                                return;
+                            }
                             MessageBox.Show(window, "操作未完成，请重试。\n" + e.Exception.Message, "待办助手", MessageBoxButton.OK, MessageBoxImage.Error);
                         };
                         if (smoke != null)
@@ -56,7 +65,7 @@ namespace DeskTodo
                             window.Loaded += delegate { window.Left = -10000; window.Top = -10000; };
                             app.Dispatcher.BeginInvoke(new Action(delegate
                             {
-                                try { window.RunSmokeTest(smoke); File.WriteAllText(smoke + ".result.txt", "PASS: WPF startup/rendering, add/check/history restore, rotation, compact dimensions at fonts 10/20, pin styles/rotation/draft/restore, stable pin position/debounce, automatic pages/wheel pause, custom colors/drafts/hex input, resizing persistence/pin lock, reorder UI/context actions, tray palette-only reset/pinned state, image import/layout/fallback/backup, planned dates/today completed strikethrough/future list/day, monthly and annual calendar groups/progress/period snapshots/cross-day attribution/reference jumps/inline editing/scroll retention/filter-safe creation and screen bounds, hidden pinned theme recovery, snap distance/overshoot/native dock handle, pin and motion lifecycle, reminder navigation and no-activate bubbles, reminder time selectors/effective-time warnings/wheel routing/mode gating/limits/persistence/compact layout, layered transparency/hollow controls/pinned alpha, seven settings categories/about version/compact navigation, logs, NotifyIcon creation, hide/reveal. Isolated data; startup registry unchanged.\r\nRuntime: " + Environment.Version + "\r\nmscorlib: " + typeof(object).Assembly.GetName().Version + "\r\nOS: " + Environment.OSVersion.VersionString + "\r\nProcess bits: " + (IntPtr.Size * 8), Encoding.UTF8); app.Shutdown(0); }
+                                try { window.RunSmokeTest(smoke); File.WriteAllText(smoke + ".result.txt", "PASS: WPF startup/rendering, add/check/history restore, rotation, compact dimensions at fonts 10/20, pin styles/rotation/draft/restore, stable pin position/debounce, automatic pages/wheel pause, custom colors/drafts/hex input, resizing persistence/pin lock, reorder UI/context actions, tray palette-only reset/pinned state, image import/layout/fallback/backup, planned dates/today completed strikethrough/future list/day, monthly and annual calendar groups/progress/period snapshots/cross-day attribution/reference jumps/inline editing/scroll retention/filter-safe creation and screen bounds, hidden pinned theme recovery, snap distance/overshoot/native dock handle, pin and motion lifecycle, reminder navigation and no-activate bubbles, reminder time selectors/effective-time warnings/wheel routing/mode gating/limits/persistence/compact layout, layered transparency/hollow controls/pinned alpha, daily entry and date reset, editing retry, stale row rejection, pinned edit context, reminder navigation, manual backup recovery, seven settings categories/about version/compact navigation, logs, NotifyIcon creation, hide/reveal. Isolated data; startup registry unchanged.\r\nRuntime: " + Environment.Version + "\r\nmscorlib: " + typeof(object).Assembly.GetName().Version + "\r\nOS: " + Environment.OSVersion.VersionString + "\r\nProcess bits: " + (IntPtr.Size * 8), Encoding.UTF8); app.Shutdown(0); }
                                 catch (Exception e) { File.WriteAllText(smoke + ".result.txt", e.ToString(), Encoding.UTF8); app.Shutdown(1); }
                             }), DispatcherPriority.ApplicationIdle);
                         }

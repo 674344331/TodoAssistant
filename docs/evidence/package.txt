@@ -1,0 +1,8 @@
+G09 2.0.1
+Unpacked DeskTodo.exe SHA256 ACFA91B6B134DC95E4FECDB80C0FF0C2E557712B951E7B73D680B55B6E1652FA
+demo PASS - packaged EXE (concurrent source build) - Runtime: 2.0.50727.9174
+case4 PASS - packaged EXE (concurrent source build) - Runtime: 2.0.50727.9174
+case5 PASS - packaged EXE (concurrent source build) - Runtime: 2.0.50727.9174
+Source rebuild product version 2.0.1
+clr2 PASS: core scenarios and WPF smoke ran on v2.0.50727.
+clr4 PASS: core scenarios and WPF smoke ran on v4.0.

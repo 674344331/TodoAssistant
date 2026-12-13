@@ -31,6 +31,70 @@ namespace DeskTodo
             if (action != null) button.Click += delegate { action(); };
             return button;
         }
+        internal static bool EditTitle(Window owner, string title, double textSize, Action<string> save)
+        {
+            // The owner may use a transparent picture background. Keep editor
+            // text and its opaque backdrop paired, even after a palette change.
+            var ink = owner.Foreground as SolidColorBrush;
+            bool dark = ink != null && ink.Color.R * 3 + ink.Color.G * 6 + ink.Color.B > 1500;
+            var dialog = new Window
+            {
+                Title = "编辑待办标题", Owner = owner, ShowInTaskbar = false,
+                ShowActivated = owner.Opacity > 0, Opacity = owner.Opacity == 0 ? 0 : 1,
+                FontFamily = owner.FontFamily, FontSize = Math.Max(12, Math.Min(20, textSize)),
+                Background = new SolidColorBrush(dark ? Color.FromRgb(32, 37, 43) : Color.FromRgb(247, 250, 244)),
+                Foreground = new SolidColorBrush(dark ? Color.FromRgb(241, 244, 248) : Color.FromRgb(35, 51, 46))
+            };
+            KeepInsideWorkArea(dialog, 430, 222);
+            var root = new DockPanel { Margin = new Thickness(12) };
+            var form = new StackPanel();
+            form.Children.Add(Text("待办标题", 13));
+            var input = new TextBox
+            {
+                Text = title, MaxLength = 120, Margin = new Thickness(0, 6, 0, 4), Padding = new Thickness(6),
+                Foreground = dialog.Foreground, Background = dark ? Brushes.Black : Brushes.White
+            };
+            System.Windows.Automation.AutomationProperties.SetName(input, "待办标题");
+            form.Children.Add(input);
+            var errorText = Text("", 12);
+            errorText.Foreground = dark ? Brushes.LightSalmon : Brushes.Firebrick;
+            form.Children.Add(errorText);
+            var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 4, 0, 0) };
+            var cancel = Button("取消", delegate { dialog.DialogResult = false; });
+            cancel.IsCancel = true;
+            var submit = Button("保存", null);
+            submit.IsDefault = true;
+            input.TabIndex = 0; cancel.TabIndex = 1; submit.TabIndex = 2;
+            cancel.MinWidth = submit.MinWidth = 72;
+            actions.Children.Add(cancel); actions.Children.Add(submit);
+            DockPanel.SetDock(actions, Dock.Bottom); root.Children.Add(actions);
+            root.Children.Add(new ScrollViewer { Content = form, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false });
+            dialog.Content = root;
+            Action validate = delegate
+            {
+                int count = Compat.TrimTitle(input.Text).Length;
+                submit.IsEnabled = count > 0 && count <= input.MaxLength;
+                errorText.Text = count == 0 ? "请输入待办标题。" : submit.IsEnabled ? "" : "未保存：标题不能超过 120 个字符。";
+            };
+            input.TextChanged += delegate { validate(); };
+            validate();
+            submit.Click += delegate
+            {
+                if (!submit.IsEnabled) return;
+                try { save(Compat.TrimTitle(input.Text)); }
+                catch (Exception error)
+                {
+                    errorText.Text = "未保存：" + error.Message;
+                    input.Focus(); errorText.BringIntoView();
+                    return;
+                }
+                dialog.DialogResult = true;
+            };
+            dialog.Loaded += delegate { if (dialog.ShowActivated) input.Focus(); input.SelectAll(); };
+            return dialog.ShowDialog() == true;
+        }
+
         internal static string Day(DateTime day) { return day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture); }
         internal static string Scope(string scope) { return scope == "day" ? "日待办" : scope == "month" ? "月待办" : "年度待办"; }
         internal static DateTime MonthStep(DateTime date, int step)
@@ -454,29 +518,14 @@ namespace DeskTodo
         }
         void EditTitle(CalendarEntry entry)
         {
-            var dialog = new Window { Title = "编辑待办标题", Owner = this, ShowInTaskbar = false, ShowActivated = Opacity > 0, Opacity = Opacity, FontFamily = FontFamily, FontSize = textSize, Background = Background, Foreground = Foreground };
-            CalendarUi.KeepInsideWorkArea(dialog, 430, 210);
-            var root = new StackPanel { Margin = new Thickness(12) };
-            root.Children.Add(CalendarUi.Text("待办标题", 12));
-            var input = new TextBox { Text = entry.Task.Title, MaxLength = 120, Margin = new Thickness(0, 8, 0, 8), Padding = new Thickness(6) };
-            root.Children.Add(input);
-            var errorText = CalendarUi.Text("", 12); errorText.Foreground = Brushes.Firebrick; errorText.Visibility = Visibility.Collapsed; root.Children.Add(errorText);
-            var actions = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
-            var cancel = CalendarUi.Button("取消", delegate { dialog.DialogResult = false; }); cancel.IsCancel = true; actions.Children.Add(cancel);
-            var save = CalendarUi.Button("保存", delegate
+            bool saved = CalendarUi.EditTitle(this, entry.Task.Title, textSize, delegate(string title)
             {
-                try
-                {
-                    DateTime now = DateTime.Now;
-                    if (entry.Scope != "day" && !MayChangePeriod(entry, now))
-                        throw new InvalidOperationException("周期已变化，请重新选择当前计划。");
-                    store.Rename(entry.Id, input.Text, now); dialog.DialogResult = true;
-                }
-                catch (Exception error) { errorText.Text = "未保存：" + error.Message; errorText.Visibility = Visibility.Visible; input.Focus(); }
-            }); save.IsDefault = true; actions.Children.Add(save);
-            root.Children.Add(actions); dialog.Content = new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-            dialog.Loaded += delegate { input.Focus(); input.SelectAll(); };
-            if (dialog.ShowDialog() == true) Execute(delegate { });
+                DateTime now = DateTime.Now;
+                if (entry.Scope != "day" && !MayChangePeriod(entry, now))
+                    throw new InvalidOperationException("周期已变化，请重新选择当前计划。");
+                store.Rename(entry.Id, title, now);
+            });
+            if (saved) Execute(delegate { });
         }
 
         void Details(string id, string title)
@@ -507,6 +556,8 @@ namespace DeskTodo
         internal void RunSmokeTest(string imagePath)
         {
             Opacity = 0; // Also set by the caller before Show: geometry tests may clamp onto a real screen.
+            CheckSharedTitleEditor(true);
+            CheckSharedTitleEditor(false);
             DateTime today = DateTime.Today;
             var test = store.Add("day", "日历界面隔离验证", DateTime.Now, today.AddDays(1));
             Width = 360; Height = 560;
@@ -561,6 +612,59 @@ namespace DeskTodo
             store.Delete(test.Id, DateTime.Now); store.Delete(peer.Id, DateTime.Now); Build();
             RunCalendarInteractionSmoke(imagePath);
             RunGroupSmoke(imagePath);
+        }
+
+        void CheckSharedTitleEditor(bool cancelEdit)
+        {
+            // Use an injected write failure to exercise retry without touching a
+            // real log or using any keyboard/mouse input on the desktop.
+            Exception failure = null;
+            int attempts = 0;
+            string saved = null;
+            Dispatcher.BeginInvoke(new Action(delegate
+            {
+                Window dialog = null;
+                try
+                {
+                    dialog = OwnedWindows.Cast<Window>().Single(w => w.Title == "编辑待办标题");
+                    dialog.UpdateLayout();
+                    var controls = Descendants((DependencyObject)dialog.Content).ToList();
+                    var input = controls.OfType<TextBox>().Single();
+                    var cancel = controls.OfType<Button>().Single(b => b.IsCancel);
+                    var submit = controls.OfType<Button>().Single(b => b.IsDefault);
+                    if (dialog.Opacity != 0 || dialog.ShowActivated || input.Text != "原标题"
+                        || !CalendarUi.WorkArea(dialog).Contains(new Rect(dialog.Left, dialog.Top, dialog.Width, dialog.Height)))
+                        throw new Exception("The hidden title editor lost its title or work-area constraint.");
+                    input.Text = " 　";
+                    if (submit.IsEnabled || !controls.OfType<TextBlock>().Any(t => t.Text.Contains("请输入待办标题")))
+                        throw new Exception("A blank title did not disable saving and show validation.");
+                    input.Text = "  新标题  ";
+                    if (!submit.IsEnabled) throw new Exception("The corrected title cannot be submitted.");
+                    if (cancelEdit) cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    else
+                    {
+                        submit.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        if (!dialog.IsVisible || !submit.IsEnabled || input.Text != "  新标题  " || attempts != 1
+                            || !controls.OfType<TextBlock>().Any(t => t.Text.Contains("未保存：测试写入失败")))
+                            throw new Exception("Failed writes must retain the draft and allow retry.");
+                        submit.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }
+                    if (dialog.IsVisible) throw new Exception("Editor stayed open after saving or cancelling.");
+                }
+                catch (Exception error)
+                {
+                    failure = error;
+                    if (dialog != null && dialog.IsVisible) dialog.DialogResult = false;
+                }
+            }), DispatcherPriority.ApplicationIdle);
+            bool accepted = CalendarUi.EditTitle(this, "原标题", 20, delegate(string value)
+            {
+                if (++attempts == 1) throw new System.IO.IOException("测试写入失败");
+                saved = value;
+            });
+            if (failure != null) throw new Exception("Shared title editor regression.", failure);
+            if (cancelEdit ? (accepted || attempts != 0) : (!accepted || attempts != 2 || saved != "新标题"))
+                throw new Exception("Unexpected save count or result in the shared title editor.");
         }
 
         void RunCalendarInteractionSmoke(string imagePath)

@@ -8,6 +8,7 @@ namespace DeskTodo
     public sealed partial class MainWindow
     {
         DateTime? newTaskDate;
+        DateTime dateChosenOn;
         Button dateButton;
         EdgeDock edgeDock;
         ReminderScheduler reminderScheduler;
@@ -28,7 +29,12 @@ namespace DeskTodo
             try
             {
                 DateTime? date = ScheduledDateDialog.Pick(this, newTaskDate ?? DateTime.Today);
-                if (date.HasValue) { newTaskDate = date.Value == DateTime.Today ? (DateTime?)null : date; if (dateButton != null) dateButton.Content = PlannedDateLabel(); }
+                if (date.HasValue)
+                {
+                    dateChosenOn = DateTime.Today;
+                    newTaskDate = date.Value == dateChosenOn ? (DateTime?)null : date;
+                    if (dateButton != null) dateButton.Content = PlannedDateLabel();
+                }
             }
             finally { dialogOpen = false; ResetRotation(); }
         }
@@ -45,6 +51,7 @@ namespace DeskTodo
         }
         void ShowCalendar()
         {
+            if (FocusOpenDialog()) return;
             CaptureDraft(); dialogOpen = true;
             try
             {
@@ -154,7 +161,14 @@ namespace DeskTodo
             // Do not hide the owner of an editor, menu or calendar in use.
             reminderOpenPending = ReminderNavigationBlocked();
             if (reminderOpenPending || cleaned) return;
-            Reveal(); SelectScope("day");
+            Reveal(); SelectScope("day"); UpdateLayout();
+            foreach (var row in taskStack.Children.OfType<Border>())
+            {
+                CheckBox check;
+                if (!checks.TryGetValue((string)row.Tag, out check) || check.IsChecked == true) continue;
+                taskScroll.ScrollToVerticalOffset(row.TranslatePoint(new Point(), taskStack).Y);
+                break;
+            }
         }
         void ShowReminder(ReminderNotice notice)
         {
